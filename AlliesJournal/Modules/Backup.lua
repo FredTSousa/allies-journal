@@ -3,14 +3,19 @@ local Backup = addon:NewModule("Backup", "AceEvent-3.0")
 
 -- A local safety copy of your journal: the notes, players, sessions and run
 -- notes (not the settings) are copied inside the saved variables about every
--- 12 hours, keeping the last three. It never leaves your computer and is not
--- part of an export. Restoring is only ever done from the options window, after
--- a confirmation, and saves the current journal as a backup first.
+-- 12 hours. It never leaves your computer and is not part of an export.
+-- Restoring is only ever done from the options window, after a confirmation,
+-- and saves the current journal as a backup first (so a restore can be undone).
+--
+-- Only the newest is kept. Each copy is as big as the journal itself and sits
+-- in the same file, which the game reads and writes at every login, /reload
+-- and logout: three of them made that file four times the journal's size.
+-- The game keeps its own copy of the previous file too (AlliesJournal.lua.bak).
 --
 -- If the journal suddenly holds far less than the newest backup, no new backup
 -- is taken (so a good one isn't pushed out) and a line in chat says so.
 
-local MAX_BACKUPS = 3
+local MAX_BACKUPS = 1
 local MIN_INTERVAL = 12 * 3600   -- seconds between automatic backups
 local LOSS_RATIO = 0.5           -- less than this share of the newest backup counts as lost data
 local KEYS = { "players", "reviews", "sessions", "runNotes" }
@@ -30,14 +35,36 @@ local function Counts(source)
     return { players = players, sessions = sessions, notes = notes }
 end
 
+-- How much a journal holds, for spotting lost data: players and notes only.
+-- Sessions are left out because Clean Up deletes them on purpose, often most
+-- of them, and that mustn't look like lost data and stop the backups.
 local function Weight(counts)
-    return counts.players + counts.sessions + counts.notes
+    return (counts.players or 0) + (counts.notes or 0)
 end
 
--- Newest first.
+-- True when the journal holds far less than the newest backup.
+function Backup:LooksLost()
+    local newest = self:List()[1]
+    return newest ~= nil and Weight(Counts(addon.db.global)) < Weight(newest.counts or {}) * LOSS_RATIO
+end
+
+-- Before Clean Up: the backup is renewed first, so it holds the sessions
+-- about to go (the confirmation says a backup still has them). Not when
+-- backups are off, or when the journal looks like it has lost data, which
+-- would push a good backup out. Not for Delete saved numbers / chat either:
+-- those are deleted for privacy, and a fresh copy would keep them.
+function Backup:SnapshotBeforeDeleting(reason)
+    local settings = addon.db.global.settings.backup
+    if not settings or not settings.enabled or self:LooksLost() then return end
+    if Weight(Counts(addon.db.global)) == 0 then return end
+    self:Snapshot(reason)
+end
+
+-- Newest first. Older copies, from when three were kept, are dropped.
 function Backup:List()
     local db = AlliesJournalDB
     if type(db.backups) ~= "table" then db.backups = {} end
+    while #db.backups > MAX_BACKUPS do table.remove(db.backups) end
     return db.backups
 end
 
@@ -73,13 +100,12 @@ function Backup:RunAutomatic()
     local settings = addon.db.global.settings.backup
     if not settings or not settings.enabled then return end
 
-    local now = Counts(addon.db.global)
-    if Weight(now) == 0 then return end  -- never back up an empty journal
+    if Weight(Counts(addon.db.global)) == 0 then return end  -- never back up an empty journal
 
     local list = self:List()
     local newest = list[1]
     if newest then
-        if Weight(now) < Weight(newest.counts or { players = 0, sessions = 0, notes = 0 }) * LOSS_RATIO then
+        if self:LooksLost() then
             if not self.warnedLoss then
                 self.warnedLoss = true
                 addon:Print("Your journal holds a lot less than your last backup. If that is not expected, open /aj options and restore a backup from the Data & privacy tab.")
@@ -125,6 +151,7 @@ StaticPopupDialogs["ALLIESJOURNAL_RESTORE_BACKUP"] = {
 }
 
 function Backup:OnEnable()
+    self:List()  -- drops older copies now, even with automatic backups off
     -- Demo people last until you log out (or reload).
     self:RegisterEvent("PLAYER_LOGOUT", function() pcall(addon.SetDemo, addon, false) end)
     C_Timer.After(1, function() pcall(addon.SetDemo, addon, false) end)

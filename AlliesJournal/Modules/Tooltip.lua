@@ -478,7 +478,12 @@ function Tooltip:SetupUnitMenus()
     end
 
     self.menusRegistered = true
-    addon:Print(string.format("Unit context menu hook attached (%d/%d tags).", attached, #UNIT_MENU_TAGS))
+    -- Only worth a chat line when it didn't work (or for developer tools).
+    if attached == 0 then
+        addon:Print("Couldn't add Add Note / View Journal to the right-click menus. Use /aj queue [unit] instead.")
+    elseif addon.db.global.settings.developerTools then
+        addon:Print(string.format("Unit context menu hook attached (%d/%d tags).", attached, #UNIT_MENU_TAGS))
+    end
     self:UnregisterEvent("PLAYER_ENTERING_WORLD")
 end
 

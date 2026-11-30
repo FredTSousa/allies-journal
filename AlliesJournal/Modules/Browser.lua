@@ -1,7 +1,6 @@
 local addon = AlliesJournal
 local Browser = addon:NewModule("Browser", "AceEvent-3.0")
 local AceGUI = LibStub("AceGUI-3.0")
-local L = LibStub("AceLocale-3.0"):GetLocale("AlliesJournal")
 
 local ROLE_FILTERS = { "All", "tank", "healer", "dps" }
 
@@ -1095,7 +1094,7 @@ function Browser:Refresh()
     frame:AddChild(search)
 
     local roleDropdown = AceGUI:Create("Dropdown")
-    roleDropdown:SetLabel(L["Role"])
+    roleDropdown:SetLabel("Role")
     roleDropdown:SetWidth(100)
     roleDropdown:SetList(ROLE_FILTER_LABELS, ROLE_FILTERS)
     roleDropdown:SetValue(self.roleFilter)
@@ -1745,9 +1744,6 @@ function Browser:ShowHistory(nameRealm)
         local lines = {}
         if #done > 0 then table.insert(lines, "Done together: " .. table.concat(done, ", ")) end
         if #seenText > 0 then table.insert(lines, "Seen as: " .. table.concat(seenText, ", ")) end
-        if stats.interrupts > 0 or stats.dispels > 0 then
-            table.insert(lines, string.format("Interrupts and dispels: %d and %d", stats.interrupts, stats.dispels))
-        end
         if #lines > 0 then
             local extra = AceGUI:Create("Label")
             extra:SetFullWidth(true)
@@ -1948,7 +1944,7 @@ function Browser:ShowHistory(nameRealm)
         row:AddChild(editBtn)
 
         local deleteBtn = AceGUI:Create("Button")
-        deleteBtn:SetText(L["Delete"])
+        deleteBtn:SetText("Delete")
         deleteBtn:SetWidth(70)
         deleteBtn:SetCallback("OnClick", function()
             StaticPopup_Show("ALLIESJOURNAL_DELETE_REVIEW", addon:DisplayName(nameRealm), dateStr,

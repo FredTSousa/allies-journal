@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.6.1
+
+- The note window for one person now works like the one for a group. Before, closing it with the X skipped them and threw away the chat it had kept for them, and it was gone after a `/reload`. Now it has a **Later** button, the X puts the note off the same way (with the reminder in chat and the green minimap button), and it's still there after a `/reload` or relog. **Skip** still drops it.
+- With **One window for the whole group** off in `/aj options`, a group's notes still come one person after another, and now have **Later** too.
+- Editing one of your notes while others were waiting no longer puts the waiting ones off. They come back when you save or cancel the edit, and a note you ask for during an edit opens right after it.
+- **Later** no longer says "Saved for later" twice in chat.
+- Hiding the interface (Alt+Z) or a cutscene no longer counts as closing the note window: it's still open when the interface comes back.
+- Only one backup of your journal is kept now, instead of three. Backups are stored in the same file as the journal, and three of them made that file about four times the size of the journal itself, which the game reads and writes at every login, `/reload` and logout. The newest backup is kept and the two older ones are removed the next time you log in. The game also keeps its own copy of the previous file, `AlliesJournal.lua.bak`, in the same SavedVariables folder.
+- Fixed a rare case where two sessions saved in the same second, at the end of a run, could get the same ID: one player's session then replaced another's, and deleting either player's history deleted both.
+- **Clean Up** no longer stops the automatic backups. Deleting a lot of old sessions made the journal look like it had lost data, so no new backup was taken after it. Clean Up now also renews the backup first, so it still has the deleted sessions until the next one 12 hours later.
+- A note on a run in the **Runs** window could vanish after **Clean Up** or **Forget player** removed the first session of that run. Notes now stay with the run.
+- One line in chat when you log in, instead of three.
+- `/aj options`, **Badges** tab: now just the icon and a size for each kind of frame, plus the nameplate switch and where that badge goes. The exact corner and offset controls and the custom texture path are gone from the tab (and the Group Finder tooltip's offsets from **Tooltips**); everything stays where it was.
+- `/aj gate`, `/aj lfgoffset`, `/aj stats` and `/aj resyncrecentallies` are gone from `/aj help`. The options window has the same settings, the storage sizes are in **Data & privacy**, and the journal puts missing Recent Allies pins back by itself after you log in (`/aj pinjournal` does it now).
+- Less work drawing the journal on a client whose Dungeon Finder has no list of dungeons.
+
 ## 1.6.0
 
 - Walking out of a dungeon no longer asks about the whole group straight away. Before, stepping out to repair, swap gear or sort something out opened the note window for everyone mid-run and split the run in two. Now the window waits 10 minutes. Go back into the same dungeon in that time and the run carries on as one, with nobody asked yet. Otherwise it opens when the wait is over, when the group breaks up, when you go into another dungeon, or when you click **Ask now** in the chat line that says you left. Someone who leaves the group during the wait is still asked about as they go. Set the wait in `/aj options`, Notes tab, under **When the note window opens**; 0 asks as soon as you leave, like before. Sessions are saved as you leave, so a logout or `/reload` during the wait keeps them, but that dungeon's note window won't come; right-click a name to write one.

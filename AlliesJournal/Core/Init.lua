@@ -350,14 +350,6 @@ function AlliesJournal:OnInitialize()
     -- The old /pr, so nothing breaks for anyone used to it (undocumented).
     self:RegisterChatCommand("pr", "SlashCommand")
 
-    local playerCount, reviewCount, sessionCount = 0, 0, 0
-    for _ in pairs(self.db.global.players) do playerCount = playerCount + 1 end
-    for _ in pairs(self.db.global.reviews) do reviewCount = reviewCount + 1 end
-    for _ in pairs(self.db.global.sessions) do sessionCount = sessionCount + 1 end
-
-    self:Print(string.format(
-        "Loaded %d player(s), %d notes, %d session(s) from SavedVariables.", playerCount, reviewCount, sessionCount))
-
     self:RegisterEvent("WHO_LIST_UPDATE", "OnWhoListUpdate")
     -- Recent Allies events: pcall'd since registering an event this
     -- client doesn't know throws. UPDATED retries pins that didn't stick;
@@ -367,8 +359,16 @@ function AlliesJournal:OnInitialize()
     C_Timer.After(25, function() self:OnRecentAlliesReady() end)
 end
 
+-- One line at login: what was loaded (on a beta client whose saved data has
+-- been lost before, the counts are worth seeing) and how to open it.
 function AlliesJournal:OnEnable()
-    self:Print("loaded. Type /aj to open your journal, or /aj help for all commands.")
+    local playerCount, reviewCount, sessionCount = 0, 0, 0
+    for _ in pairs(self.db.global.players) do playerCount = playerCount + 1 end
+    for _ in pairs(self.db.global.reviews) do reviewCount = reviewCount + 1 end
+    for _ in pairs(self.db.global.sessions) do sessionCount = sessionCount + 1 end
+    self:Print(string.format("%d player%s, %d note%s, %d session%s. Type /aj to open your journal, or /aj help for all commands.",
+        playerCount, playerCount == 1 and "" or "s", reviewCount, reviewCount == 1 and "" or "s",
+        sessionCount, sessionCount == 1 and "" or "s"))
 end
 
 -- Debug dumps and fake-data generators: kept, but only usable with
@@ -401,6 +401,12 @@ local DEV_COMMANDS = {
     dungeons = true,
     export = true,
     import = true,
+    -- Tuning and repair: the options window covers the first three, and the
+    -- journal resyncs Recent Allies by itself once a session.
+    gate = true,
+    lfgoffset = true,
+    stats = true,
+    resyncrecentallies = true,
 }
 
 function AlliesJournal:SlashCommand(input)
@@ -556,10 +562,7 @@ function AlliesJournal:SlashCommand(input)
         self:Print("  /aj - open your journal")
         self:Print("  /aj queue [unit] - force-queue a real note for a unit (default: target), skipping the time gate")
         self:Print("  /aj queuename <Name> or <Name-Realm> - queue a note by name alone, for players you can't target (e.g. an LFG listing)")
-        self:Print("  /aj gate [minutes] - show or set the grouped-time gate (set to 0 to test real triggers instantly)")
-        self:Print("  /aj lfgoffset [x y] - show or set the Group Finder tooltip's x/y offset live")
         self:Print("  /aj options (or /aj config) - open the settings window")
-        self:Print("  /aj stats - print the per-category storage size breakdown (chat/meter/sessions/notes) without opening the browser")
         self:Print("  /aj notes - open the notes you put off with Later (\"/aj notes skip\" drops them)")
         self:Print("  /aj why [name] - why the note window did or didn't open for someone (default: your target)")
         self:Print("  /aj runs - your recorded runs, with who was there and a note for each")
@@ -572,9 +575,12 @@ function AlliesJournal:SlashCommand(input)
         self:Print("  /aj numbers - your journal in numbers")
         self:Print("  /aj minimap - show or hide the minimap button")
         self:Print("  /aj pinjournal - pin every player with a note who isn't pinned in Recent Allies yet (skips anyone marked 'Not for me' or 'Struggled' unless that's turned on in /aj options)")
-        self:Print("  /aj resyncrecentallies - re-applies the pin/note to every journaled player's C_RecentAllies entry using their latest note, for notes saved before the name-based GUID fallback existed")
         if self.db.global.settings.developerTools then
             self:Print("Developer tools (/aj dev turns these off):")
+            self:Print("  /aj gate [minutes] - show or set the grouped-time gate (set to 0 to test real triggers instantly)")
+            self:Print("  /aj lfgoffset [x y] - show or set the Group Finder tooltip's x/y offset live")
+            self:Print("  /aj stats - print the per-category storage size breakdown (chat/meter/sessions/notes) without opening the browser")
+            self:Print("  /aj resyncrecentallies - re-applies the pin/note to every journaled player's C_RecentAllies entry using their latest note, for notes saved before the name-based GUID fallback existed")
             self:Print("  /aj export - show all note data as copyable text, to back them up")
             self:Print("  /aj import - paste back a previous /aj export; merges in, never overwrites existing data")
             self:Print("  /aj test - queue a fake note window, no group needed (tests the UI only)")
@@ -582,21 +588,21 @@ function AlliesJournal:SlashCommand(input)
             self:Print("  /aj testbatch - queue three fake players at once, to try the group window (developer test)")
             self:Print("  /aj capturesave [unit] - save real captured fight data for a unit (default: target) as copyable text, to replay later via /aj capturereplay")
             self:Print("  /aj capturereplay - paste back a previous /aj capturesave and open a note window using that exact real data, for repeated UI testing")
-            self:Print("  /pr menudebug - toggle printing every right-click menu tag seen, to debug the context menu button")
-            self:Print("  /pr namedebug - toggle printing what the name-recolor hook sees, to debug the floating name color")
-            self:Print("  /pr lfgdebug - toggle printing Group Finder scan results (rows found, matches, badges shown)")
+            self:Print("  /aj menudebug - toggle printing every right-click menu tag seen, to debug the context menu button")
+            self:Print("  /aj namedebug - toggle printing what the name-recolor hook sees, to debug the floating name color")
+            self:Print("  /aj lfgdebug - toggle printing Group Finder scan results (rows found, matches, badges shown)")
             self:Print("  /aj lfgapi - dump what C_LFGList.GetSearchResults/GetSearchResultInfo/GetSearchResultMembers return, with a Group Finder search active")
             self:Print("  /aj lfgapi2 - deeper C_LFGList probe using the real function names (GetSearchResultPlayerInfo, GetSearchResultMemberCounts, etc.) into a copyable window")
             self:Print("  /aj lfginspect [row#] - dump every FontString and readable field found on a visible Group Finder row (default row 1), to check for group-member data beyond the poster's name")
             self:Print("  /aj dump <GlobalTableName> - dump every key + value type from any global table (e.g. /aj dump C_LFGList) into a copyable window, for exploring unfamiliar APIs on this client")
-            self:Print("  /pr capturedebug - toggle live logging of what C_DamageMeter returns during combat, to debug missing DPS/HPS")
+            self:Print("  /aj capturedebug - toggle live logging of what C_DamageMeter returns during combat, to debug missing DPS/HPS")
             self:Print("  /aj capturestate - dump currently-held capture state (snapshots + combat seconds) into a copyable window")
             self:Print("  /aj inspect [unit] - dump a unit's nameplate frame structure, if it has one (default: target)")
             self:Print("  /aj findname [unit] - scan all frames for the floating name text itself, wherever it lives (default: target)")
             self:Print("  /aj findtext <text> - like findname, but for text not tied to a unit (e.g. a Group Finder listing name)")
             self:Print("  /aj inspectframe <GlobalFrameName> - dump a named frame's regions, e.g. TargetFrame, CompactPartyFrameMember1")
             self:Print("  /aj recentallies - dump C_RecentAllies system status + every cached entry, and cross-check it against your players with notes, into a copyable window")
-            self:Print("  /pr recentallydebug - toggle live logging of what SetRecentAllyPinned/SetRecentAllyNote actually return when a review is saved, to debug a pin/note that isn't sticking")
+            self:Print("  /aj recentallydebug - toggle live logging of what SetRecentAllyPinned/SetRecentAllyNote actually return when a review is saved, to debug a pin/note that isn't sticking")
             self:Print("  /aj allyinfo [name] - dump EVERYTHING Recent Allies knows about a player (every interaction with its type, location, difficulty, item, plus raw data) and what Battle.net reports for them into a copyable window; defaults to the selected player or your target")
             self:Print("  /aj badgetest - toggle a fake badge on every party/raid frame and nameplate found, to check placement without a group")
             self:Print("  /aj dungeons [place] - whether a place counts as a dungeon or raid (players there show in blue in the journal); with no place, every name known and where it came from, in a copyable window")

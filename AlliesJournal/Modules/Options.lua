@@ -203,11 +203,14 @@ local ICON_PRESETS = {
 }
 
 -- Size + two anchor corners + X/Y offset for one badge placement; the
--- two corner dropdowns and the two offsets sit side by side.
+-- two corner dropdowns and the two offsets sit side by side. Only the size
+-- is shown normally: the corners and offsets were for tuning the defaults,
+-- and only show with developer tools on (/aj dev).
 local function BuildBadgePlacement(group, s, prefix, anchorLabel, relLabel)
     AddSlider(group, "Size", 6, 64, 1,
         function() return s[prefix .. "Size"] end,
         function(v) s[prefix .. "Size"] = v end)
+    if not addon.db.global.settings.developerTools then return end
     AddDropdown(group, anchorLabel, ANCHOR_LABELS, ANCHOR_POINTS,
         function() return s[prefix .. "AnchorPoint"] end,
         function(v) s[prefix .. "AnchorPoint"] = v end, 0.5)
@@ -250,7 +253,7 @@ local function BuildNotes(scroll)
             function() return settings.simpleNotes end,
             function(v) settings.simpleNotes = v end)
         AddCheckbox(group, "One window for the whole group",
-            "At the end of a run, everyone goes in one window with a tab each, instead of a window per player.",
+            "At the end of a run, everyone goes in one window with a tab each, instead of one player after another.",
             function() return settings.playerStrip end,
             function(v) settings.playerStrip = v end)
         AddTextInput(group, "Thanks button message",
@@ -505,7 +508,7 @@ local function BuildBadges(scroll)
                 Options:Refresh()
             end)
         end
-        AddNote(group, "Shared by all badges, tinted by how it went with that player (the worse of Social and Performance). The sections below place it on each kind of frame.")
+        AddNote(group, "Shared by all badges, tinted by how it went with that player (the worse of Social and Performance). The sections below set its size on each kind of frame.")
     end)
 
     Section(scroll, "Unit frames (target and party)", function(group)
@@ -547,6 +550,11 @@ local function BuildBadges(scroll)
         Add(dependents, AddSlider(group, "Size", 6, 64, 1,
             function() return badgeSettings.plateSize end,
             function(v) badgeSettings.plateSize = v end))
+        -- Exact placement: developer tools only (see BuildBadgePlacement).
+        if not addon.db.global.settings.developerTools then
+            ApplyEnabled()
+            return
+        end
         Add(nameOnly, AddSlider(group, "Gap after name", -50, 50, 1,
             function() return badgeSettings.plateNameOffsetX end,
             function(v) badgeSettings.plateNameOffsetX = v end, 0.5))
@@ -573,12 +581,17 @@ local function BuildBadges(scroll)
     Section(scroll, "Group Finder rows", function(group)
         BuildBadgePlacement(group, badgeSettings, "lfg",
             "Badge corner", "Element corner it attaches to")
-        AddDropdown(group, "Attach to which element",
-            LFG_ANCHOR_TARGET_LABELS, LFG_ANCHOR_TARGETS,
-            function() return badgeSettings.lfgAnchorTarget end,
-            function(v) badgeSettings.lfgAnchorTarget = v end)
+        if addon.db.global.settings.developerTools then
+            AddDropdown(group, "Attach to which element",
+                LFG_ANCHOR_TARGET_LABELS, LFG_ANCHOR_TARGETS,
+                function() return badgeSettings.lfgAnchorTarget end,
+                function(v) badgeSettings.lfgAnchorTarget = v end)
+        end
     end)
 
+    -- Any texture path and slice: developer tools only, the presets at the
+    -- top cover everyone else.
+    if not addon.db.global.settings.developerTools then return end
     Section(scroll, "Custom icon (advanced)", function(group)
         pathBox = AddTextInput(group, "Texture path",
             function() return iconSettings.path end,
@@ -600,13 +613,17 @@ end
 local function BuildTooltips(scroll)
     local tooltipSettings = addon.db.global.settings.tooltip
 
-    Section(scroll, "Group Finder tooltip position", function(group)
-        AddSlider(group, "Offset X", -200, 200, 1,
-            function() return tooltipSettings.lfgOffsetX end,
-            function(v) tooltipSettings.lfgOffsetX = v end, 0.5)
-        AddSlider(group, "Offset Y", -200, 200, 1,
-            function() return tooltipSettings.lfgOffsetY end,
-            function(v) tooltipSettings.lfgOffsetY = v end, 0.5)
+    Section(scroll, "Tooltip size", function(group)
+        -- Where the Group Finder tooltip sits was for tuning the default:
+        -- developer tools only.
+        if addon.db.global.settings.developerTools then
+            AddSlider(group, "Group Finder tooltip offset X", -200, 200, 1,
+                function() return tooltipSettings.lfgOffsetX end,
+                function(v) tooltipSettings.lfgOffsetX = v end, 0.5)
+            AddSlider(group, "Group Finder tooltip offset Y", -200, 200, 1,
+                function() return tooltipSettings.lfgOffsetY end,
+                function(v) tooltipSettings.lfgOffsetY = v end, 0.5)
+        end
         AddSlider(group, "Extra width on the right (both tooltips)", 0, 150, 1,
             function() return tooltipSettings.paddingRight end,
             function(v) tooltipSettings.paddingRight = v end)
@@ -748,7 +765,7 @@ local function BuildData(scroll)
     Section(scroll, "Backup", function(group)
         local Backup = addon:GetModule("Backup")
         AddCheckbox(group, "Keep automatic backups of my journal",
-            "A copy of your notes, players and history is kept inside the saved data about every 12 hours, the last three. It stays on your computer and does not include your settings.",
+            "A copy of your notes, players and history is kept inside the saved data, renewed about every 12 hours. Only the newest is kept, since each one is as big as your journal. It stays on your computer and does not include your settings.",
             function() return settings.backup.enabled end,
             function(v) settings.backup.enabled = v end)
         AddButton(group, "Back up now", 160, function()
@@ -897,6 +914,8 @@ StaticPopupDialogs["ALLIESJOURNAL_CLEANUP_SESSIONS"] = {
     button1 = "Delete",
     button2 = CANCEL,
     OnAccept = function(_, data)
+        -- So "backups made before now still contain the sessions" holds.
+        pcall(function() addon:GetModule("Backup"):SnapshotBeforeDeleting("before clean up") end)
         local removed = addon:ApplySessionCleanup(data.eligible)
         addon:Print(string.format("Cleaned up %d old session(s).", removed))
         addon:GetModule("Browser"):RefreshIfShown()

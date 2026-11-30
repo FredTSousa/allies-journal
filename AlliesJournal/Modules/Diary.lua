@@ -141,7 +141,7 @@ function Diary:ShowRuns(keepPlace)
         note:SetLabel("Your note on this run")
         note:SetText(run.note or "")
         note:SetCallback("OnTextChanged", function(_, _, text)
-            addon:SetRunNote(run.id, text)
+            addon:SetRunNote(run.id, text, run.legacyId)
         end)
         scroll:AddChild(note)
 

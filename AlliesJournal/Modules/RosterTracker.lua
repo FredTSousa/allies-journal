@@ -831,9 +831,6 @@ function RosterTracker:CheckSessionEligibility(candidates, runId, recorded, ende
                     groupMaxHps = aggregate.groupMaxHps,
                     groupTotalDps = aggregate.groupTotalDps,
                     groupTotalHps = aggregate.groupTotalHps,
-                    interrupts = aggregate.interrupts,
-                    dispels = aggregate.dispels,
-                    deaths = aggregate.deaths,
                 })
                 if recorded and session then
                     recorded[c.guid] = { id = session.id, nameRealm = c.data.nameRealm, since = c.since }
@@ -958,7 +955,7 @@ function RosterTracker:QueueCandidates(candidates, unitStillValid, runId, trigge
     if #batch > 0 then
         local prompt = addon:GetModule("ReviewPrompt")
         -- Notes put off with Later take in new people without showing anything.
-        local intoWaiting = prompt.group and prompt.groupHidden and not prompt.editingReviewID
+        local intoWaiting = prompt.group and prompt.groupHidden
         for _, data in ipairs(batch) do
             if intoWaiting then
                 self:LogDecision(data.nameRealm, trigger, "waiting",

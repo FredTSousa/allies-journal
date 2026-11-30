@@ -17,5 +17,6 @@ ignore:
   - .github
   - .gitignore
   - .gitattributes
+  - .luacheckrc
   - assets
   - README.md

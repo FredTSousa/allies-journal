@@ -1,7 +1,7 @@
 local addon = AlliesJournal
 local ReviewCapture = addon:NewModule("ReviewCapture", "AceEvent-3.0")
 
--- guid -> { {duration=, dps=, hps=, interrupts=, dispels=, deaths=}, ... }
+-- guid -> { {duration=, dps=, hps=, ...}, ... }
 -- One entry per completed fight (PLAYER_REGEN_DISABLED -> ENABLED cycle)
 -- while grouped with that guid - NOT a single overwritten snapshot. A
 -- dungeon run has many separate fights; capturing "Current" (the one
@@ -82,10 +82,9 @@ function ReviewCapture:OnCombatEnd()
         self:CaptureSessionType(sessionType, Enum.DamageMeterType and Enum.DamageMeterType.Dps, "dps", "amountPerSecond", perGuid)
         self:CaptureSessionType(sessionType, Enum.DamageMeterType and Enum.DamageMeterType.Hps, "hps", "amountPerSecond", perGuid)
     end
-    -- Interrupts/dispels/deaths would extend this same read pattern -
-    -- confirmed via the documented Enum.DamageMeterType that Interrupts
-    -- (5), Dispels (6), and Deaths (9) values exist, so this is no
-    -- longer blocked on an unknown API - just not implemented yet.
+    -- Interrupts, dispels and deaths aren't read: Enum.DamageMeterType has
+    -- them (5, 6 and 9) and the same pattern would work, but nothing shows
+    -- them, so the fields were taken out rather than stored empty.
 
     local fightName = tracksDamage and self:GetFightName(sessionType) or nil
 
@@ -466,7 +465,6 @@ function ReviewCapture:StripAllNumbers()
 
     local prompt = addon:GetModule("ReviewPrompt")
     if prompt.current then StripFights(prompt.current.fights) end
-    for _, data in ipairs(prompt.queue or {}) do StripFights(data.fights) end
     for _, member in ipairs(prompt.group or {}) do
         if member.data then StripFights(member.data.fights) end
     end
@@ -512,17 +510,13 @@ end
 -- Collapses a subset of `fights` (an explicit list - pass self:GetFights
 -- (guid) for the live list, or a snapshot already taken elsewhere, e.g.
 -- ReviewPrompt's queued data.fights) into the single compact summary line
--- a session or review actually stores - duration-weighted average for
--- rate metrics (dps/hps), plain sums for count metrics (interrupts/
--- dispels/deaths, currently always nil per fight until their capture path
--- is confirmed - summed only when present, so this degrades to nil
--- rather than a misleading 0). selectedIndices (default: all of them)
--- lets a review include only a user-picked subset of fights.
+-- a session or review actually stores - duration-weighted averages of
+-- dps/hps. selectedIndices (default: all of them) lets a review include
+-- only a user-picked subset of fights.
 function ReviewCapture:AggregateFights(fights, selectedIndices)
     fights = fights or {}
     local totalDuration, dpsWeighted, hpsWeighted = 0, 0, 0
     local groupTotalDpsWeighted, groupTotalHpsWeighted = 0, 0
-    local interrupts, dispels, deaths
     -- nameRealm -> { guid=, dpsWeighted=, hpsWeighted=, duration= } - a
     -- member's own duration total (not the fight's overall duration),
     -- since someone can appear in some selected fights and not others.
@@ -535,9 +529,6 @@ function ReviewCapture:AggregateFights(fights, selectedIndices)
         if fight.hps then hpsWeighted = hpsWeighted + fight.hps * duration end
         if fight.groupTotalDps then groupTotalDpsWeighted = groupTotalDpsWeighted + fight.groupTotalDps * duration end
         if fight.groupTotalHps then groupTotalHpsWeighted = groupTotalHpsWeighted + fight.groupTotalHps * duration end
-        if fight.interrupts then interrupts = (interrupts or 0) + fight.interrupts end
-        if fight.dispels then dispels = (dispels or 0) + fight.dispels end
-        if fight.deaths then deaths = (deaths or 0) + fight.deaths end
 
         if fight.groupBreakdown then
             for _, member in ipairs(fight.groupBreakdown) do
@@ -597,7 +588,7 @@ function ReviewCapture:AggregateFights(fights, selectedIndices)
     -- nothing) but must not reach a new note or session, so every caller
     -- gets an aggregate without them.
     if not addon:TracksDamage() then
-        return { groupBreakdown = {}, interrupts = interrupts, dispels = dispels, deaths = deaths }
+        return { groupBreakdown = {} }
     end
 
     return {
@@ -608,9 +599,6 @@ function ReviewCapture:AggregateFights(fights, selectedIndices)
         groupTotalDps = totalDuration > 0 and (groupTotalDpsWeighted / totalDuration) or nil,
         groupTotalHps = totalDuration > 0 and (groupTotalHpsWeighted / totalDuration) or nil,
         groupBreakdown = groupBreakdown,
-        interrupts = interrupts,
-        dispels = dispels,
-        deaths = deaths,
     }
 end
 

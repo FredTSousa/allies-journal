@@ -16,8 +16,6 @@
 
 Libs\embeds.xml
 
-Locales\enUS.lua
-
 Core\Init.lua
 Core\Database.lua
 Core\Window.lua

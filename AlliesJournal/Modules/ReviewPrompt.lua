@@ -1,7 +1,6 @@
 local addon = AlliesJournal
 local ReviewPrompt = addon:NewModule("ReviewPrompt", "AceEvent-3.0")
 local AceGUI = LibStub("AceGUI-3.0")
-local L = LibStub("AceLocale-3.0"):GetLocale("AlliesJournal")
 
 -- Makes a stock Button read as the main action by size alone: taller, with a
 -- larger label. Same colour as every other button on purpose. Buttons are
@@ -38,107 +37,59 @@ local RATING_ORDER = { "good", "average", "bad" }
 local ROLE_ORDER = { "tank", "healer", "dps" }
 local ROLE_LABELS = { tank = "Tank", healer = "Healer", dps = "DPS" }
 
-ReviewPrompt.queue = {}
-ReviewPrompt.active = false
-ReviewPrompt.batchTotal = 0
-ReviewPrompt.shownCount = 0
+-- Every note window, for one person or a whole group, is the same group
+-- window (self.group, see "Writing a group's notes" below): Later and the X
+-- put the notes off, they survive a /reload (SavePending), and Skip drops
+-- one. "One window for the whole group" in /aj options only decides whether
+-- a group shows a tab per person or one person after another. Editing a
+-- saved note (EditReview) is separate: it borrows the window, and any notes
+-- waiting come back when it closes (EndEdit).
 
 -- data: { nameRealm, encounter, role, guid, fights }, plus sessionIds and
 -- runDate when the note is about a saved run (see QueueRunMemberForReview)
 -- asked: the person chose to write this note (right-click menu, /aj), as
 -- opposed to the end-of-run prompt, so it is shown right away.
 function ReviewPrompt:QueueBatch(list, asked)
-    -- Someone is already writing (or has put off) a group's notes: add these
-    -- people to the same window instead of making a second queue.
-    if self.group and not self.editingReviewID then
+    if not list or #list == 0 then return end
+    -- Someone is already writing (or has put off) notes: add these people to
+    -- the same window instead of opening a second one.
+    if self.group then
         self:AddToGroup(list, asked)
-        return
-    end
-
-    -- A single note window is open and someone asked for another note: turn it
-    -- into a group window (keeping what is typed) so the new person gets a tab
-    -- and is shown, instead of waiting behind it in the queue.
-    if asked and self.active and self.current and not self.editingReviewID
-        and addon.db.global.settings.playerStrip then
-        self.group = { { data = self.current, form = self.form, status = "pending" } }
-        self.groupIndex = 1
-        self.groupHidden = false
-        self:AddToGroup(list, true)
-        return
-    end
-
-    -- A whole group shares one window, with a tab per person.
-    if addon.db.global.settings.playerStrip and #list >= 2 and not self.active then
-        self:StartGroup(list)
-        return
-    end
-
-    for _, data in ipairs(list) do
-        table.insert(self.queue, data)
-    end
-
-    if not self.active then
-        self.batchTotal = #self.queue
-        self.shownCount = 0
-        self:ShowNext()
     else
-        self.batchTotal = self.batchTotal + #list
+        self:StartGroup(list)
     end
 end
 
-function ReviewPrompt:ShowNext()
-    local data = table.remove(self.queue, 1)
-    if not data then
-        self.active = false
-        if self.frame then self.frame:Hide() end
-        return
-    end
+-- Hides the window without it counting as the player closing it: the
+-- window's OnClose fires on every hide, and closing it by hand puts the
+-- notes off (or cancels an edit).
+function ReviewPrompt:HideWindow()
+    if not self.frame then return end
+    self.hidingWindow = true
+    self.frame:Hide()
+    self.hidingWindow = false
+end
 
-    self.active = true
-    self.shownCount = self.shownCount + 1
-    self.current = data
-    self.form = {
-        social = "average",
-        performance = "average",
-        socialNote = "",
-        performanceNote = "",
-        role = data.role,  -- pre-selected when auto-filled, editable regardless
-        mode = addon.db.global.settings.simpleNotes and "simple" or "detailed",
-        selectedFights = {},  -- fightIndex -> true, all checked by default
-    }
-    for i in ipairs(data.fights or {}) do
-        self.form.selectedFights[i] = true
+-- Closes the edit of a saved note (saved or cancelled). Notes that were
+-- waiting, or arrived during the edit, come back on screen unless they were
+-- put off with Later.
+function ReviewPrompt:EndEdit()
+    self.editingReviewID = nil
+    local index = self.group and not self.groupHidden and self:NextPending(self.groupIndex)
+    if index then
+        self:ShowMember(index)
+    else
+        self:HideWindow()
     end
-    self:BuildFrame()
-
-    -- Fade in only here, on a genuinely new player being shown - not
-    -- inside BuildFrame() itself, since BuildFrame() also re-runs on every
-    -- in-place rebuild (e.g. clicking a Good/Average/Bad radio), which
-    -- doesn't warrant a fresh fade-in each time. UIFrameFadeIn is
-    -- Blizzard's own long-standing fade helper. pcall'd since frame.frame
-    -- (the real underlying Frame behind the AceGUI Window widget) isn't
-    -- part of AceGUI's documented API.
-    pcall(function()
-        self.frame.frame:SetAlpha(0)
-        UIFrameFadeIn(self.frame.frame, 0.25, 0, 1)
-    end)
+    self:UpdateReminders()
 end
 
 function ReviewPrompt:Skip()
-    if self.group and not self.editingReviewID then
-        self:GroupAdvance("skipped")
-        return
-    end
     if self.editingReviewID then
-        -- Cancel edit: just close, don't touch the queue - there may be
-        -- an unrelated pending batch this edit interrupted.
-        self.editingReviewID = nil
-        self.active = false
-        if self.frame then self.frame:Hide() end
-        return
+        self:EndEdit()  -- Cancel: the note stays as it was
+    elseif self.group then
+        self:GroupAdvance("skipped")
     end
-    addon:GetModule("ChatLog"):Clear(self.current and self.current.guid)
-    self:ShowNext()
 end
 
 function ReviewPrompt:Save()
@@ -155,11 +106,11 @@ function ReviewPrompt:Save()
         form.performanceNote = ""
     else
         if form.social ~= "average" and strtrim(form.socialNote or "") == "" then
-            self:ShowValidationError(L["A note is required when Social is not Average."])
+            self:ShowValidationError("A note is required when Social isn't Fine.")
             return
         end
         if form.performance ~= "average" and strtrim(form.performanceNote or "") == "" then
-            self:ShowValidationError(L["A note is required when Performance is not Average."])
+            self:ShowValidationError("A note is required when Performance isn't Solid.")
             return
         end
     end
@@ -177,9 +128,7 @@ function ReviewPrompt:Save()
             performanceNote = form.performanceNote or "",
             mode = form.mode,
         })
-        self.editingReviewID = nil
-        self.active = false
-        if self.frame then self.frame:Hide() end
+        self:EndEdit()
         addon:GetModule("Tooltip"):RefreshFramesSoon()
         addon:GetModule("Browser"):RefreshIfShown()
         pcall(function() addon:GetModule("LFGAnnotate"):ScanBrowseResults() end)
@@ -188,7 +137,7 @@ function ReviewPrompt:Save()
 
     -- Aggregates only the fights still checked in the selection UI (all
     -- of them, by default) into the review's own compact dps/hps/
-    -- interrupts/dispels/deaths - see AddRatingSection's sibling,
+    -- numbers - see AddRatingSection's sibling,
     -- AddFightSelectionSection, for the checklist itself.
     local selectedIndices = {}
     for i in ipairs(data.fights or {}) do
@@ -210,9 +159,6 @@ function ReviewPrompt:Save()
         groupMaxHps = aggregate.groupMaxHps,
         groupTotalDps = aggregate.groupTotalDps,
         groupTotalHps = aggregate.groupTotalHps,
-        interrupts = aggregate.interrupts,
-        dispels = aggregate.dispels,
-        deaths = aggregate.deaths,
         fightsIncluded = #selectedIndices,
         -- Chat only ever persists long-term via a review, never a plain
         -- session - read right before Clear() below wipes the live
@@ -250,24 +196,18 @@ function ReviewPrompt:Save()
     -- 1s ticker happens to fire next, or a full /reload - force an
     -- immediate rescan the same way the other two modules refresh here.
     pcall(function() addon:GetModule("LFGAnnotate"):ScanBrowseResults() end)
-    if self.group then
-        self:GroupAdvance("saved")
-    else
-        self:ShowNext()
-    end
+    self:GroupAdvance("saved")
 end
 
--- Separate entry point from the queue-driven ShowNext/QueueBatch flow
--- above - editing an existing review isn't part of a batch of pending
--- prompts, it's a one-off triggered from Browser's Edit button.
+-- Separate entry point from QueueBatch above - editing an existing review
+-- isn't one of the notes waiting to be written, it's a one-off triggered
+-- from Browser's Edit button (or the Runs window). Whoever was on screen
+-- keeps their form in the group and comes back when the edit closes.
 function ReviewPrompt:EditReview(nameRealm, reviewId)
     local review = addon:GetReview(reviewId)
     if not review then return end
 
     self.editingReviewID = reviewId
-    self.active = true
-    self.shownCount = 1
-    self.batchTotal = 1
     self.current = {
         nameRealm = nameRealm,
         encounter = review.encounter,
@@ -437,6 +377,9 @@ end
 function ReviewPrompt:BuildFrameInner()
     local data = self.current
     local inGroup = self.group and not self.editingReviewID
+    -- A tab per person when there's more than one and the option is on;
+    -- otherwise one person after another.
+    local showTabs = inGroup and #self.group > 1 and addon.db.global.settings.playerStrip
 
     if not self.frame then
         local frame = addon:CreateWindow()
@@ -447,13 +390,17 @@ function ReviewPrompt:BuildFrameInner()
         frame:SetLayout("List")
         frame:EnableResize(false)
         frame:SetCallback("OnClose", function()
-            if self.group and not self.editingReviewID then
-                -- closing a group window puts it off, it doesn't throw anything away
+            -- The addon hiding its own window (see HideWindow) isn't the
+            -- player closing it, and neither is the whole interface being
+            -- hidden (Alt+Z, a cutscene): the window itself is still shown
+            -- then, and comes back with the interface.
+            if self.hidingWindow or self.frame.frame:IsShown() then return end
+            if self.editingReviewID then
+                self:Skip()  -- cancels the edit
+            elseif self.group then
+                -- closing puts the notes off, it doesn't throw anything away
                 self:GroupLater()
-                return
             end
-            -- closing the window counts as skipping the current player
-            self:Skip()
         end)
         self.frame = frame
     end
@@ -470,8 +417,8 @@ function ReviewPrompt:BuildFrameInner()
     outer:ReleaseChildren()
     outer:SetTitle(self.editingReviewID
         and ("Edit Note: " .. addon:DisplayName(data.nameRealm))
-        or inGroup and string.format("Journal: %s   %d of %d", addon:DisplayName(data.nameRealm), self.groupIndex, #self.group)
-        or string.format("Journal: %s   %d of %d", addon:DisplayName(data.nameRealm), self.shownCount, self.batchTotal))
+        or inGroup and #self.group > 1 and string.format("Journal: %s   %d of %d", addon:DisplayName(data.nameRealm), self.groupIndex, #self.group)
+        or ("Journal: " .. addon:DisplayName(data.nameRealm)))
     outer:Show()
 
     -- Scrollable so a long form doesn't overflow the fixed-height window.
@@ -481,7 +428,7 @@ function ReviewPrompt:BuildFrameInner()
     frame:SetLayout("List")
     frame:SetFullWidth(true)
     frame:SetHeight(windowSettings.height - 110 - addon.windowExtra)
-    if inGroup then
+    if showTabs then
         -- The tab row and border take about 40 pixels more than the plain form,
         -- so leave that out or the Skip / Save footer is pushed off the window.
         local tabs = self:CreateGroupTabs(windowSettings.height - 114 - addon.windowExtra)
@@ -508,9 +455,13 @@ function ReviewPrompt:BuildFrameInner()
     if data.runDate then
         headerText = headerText .. "   |cff999999run of " .. date("%Y-%m-%d %H:%M", data.runDate) .. "|r"
     end
-    local remaining = (self.batchTotal or 0) - (self.shownCount or 0)
-    if not self.editingReviewID and not inGroup and remaining > 0 then
-        headerText = headerText .. "   |cff999999- " .. remaining .. " more after this one|r"
+    -- Without tabs, nothing else shows that more people are waiting.
+    if inGroup and not showTabs then
+        local shown = self.group[self.groupIndex]
+        local remaining = self:PendingCount() - ((shown and shown.status == "pending") and 1 or 0)
+        if remaining > 0 then
+            headerText = headerText .. "   |cff999999- " .. remaining .. " more after this one|r"
+        end
     end
     header:SetText(headerText)
     frame:AddChild(header)
@@ -540,8 +491,8 @@ function ReviewPrompt:BuildFrameInner()
     if self.form.mode == "simple" then
         self:AddRatingSection(frame, "social", "How was it?")
     else
-        self:AddRatingSection(frame, "social", L["Social"])
-        self:AddRatingSection(frame, "performance", L["Performance"])
+        self:AddRatingSection(frame, "social", "Social")
+        self:AddRatingSection(frame, "performance", "Performance")
     end
 
     -- The fight data/chat below the rating form, under its own divider
@@ -572,7 +523,7 @@ function ReviewPrompt:BuildFrameInner()
     end
 
     local skipBtn = AceGUI:Create("Button")
-    skipBtn:SetText(self.editingReviewID and "Cancel" or L["Skip"])
+    skipBtn:SetText(self.editingReviewID and "Cancel" or "Skip")
     skipBtn:SetWidth(70)
     skipBtn:SetCallback("OnClick", function() self:Skip() end)
     buttonRow:AddChild(skipBtn)
@@ -600,7 +551,7 @@ function ReviewPrompt:BuildFrameInner()
     -- Reads "Save as Fine/Solid" while nothing has been touched (see
     -- RefreshRequirements) - the one-click path for an unremarkable run.
     local saveBtn = AceGUI:Create("Button")
-    saveBtn:SetText(SaveLabel(L["Save"]))
+    saveBtn:SetText(SaveLabel("Save"))
     saveBtn:SetWidth(saveWidth)
     StyleAsPrimary(saveBtn)  -- the main action; Later and Skip are smaller
     saveBtn:SetCallback("OnClick", function() self:Save() end)
@@ -706,7 +657,7 @@ function ReviewPrompt:RefreshRequirements()
             untouched = form.social == "average" and form.performance == "average"
                 and strtrim(form.socialNote or "") == "" and strtrim(form.performanceNote or "") == ""
         end
-        self.saveBtn:SetText(SaveLabel(untouched and (simple and "Save as Fine" or "Save as Fine/Solid") or L["Save"]))
+        self.saveBtn:SetText(SaveLabel(untouched and (simple and "Save as Fine" or "Save as Fine/Solid") or "Save"))
     end
 end
 
@@ -1323,11 +1274,13 @@ function ReviewPrompt:AddChatLogSection(frame, data, shortLabel)
 end
 
 ----------------------------------------------------------------------
--- Experimental: a whole group in one window (developer option)
+-- Writing a group's notes
 ----------------------------------------------------------------------
--- The same window as for one person, with all of its parts (fight bars, chat,
--- quick tags, your usual questions). A strip of names across the top moves
--- between people; each keeps their own form until saved or skipped.
+-- Everyone waiting for a note (one person or a whole group) is a member of
+-- self.group, each with their own form until saved or skipped. With more
+-- than one, a strip of names across the top moves between people ("One
+-- window for the whole group" in /aj options), or with that off they come
+-- one after another.
 
 local function ClassColoredName(data)
     local shortName = addon:DisplayName(data.nameRealm)
@@ -1346,11 +1299,26 @@ local function NewMember(data)
     return { data = data, form = form, status = "pending" }
 end
 
+-- The first person still waiting, from `start` on (wrapping round), or nil.
+function ReviewPrompt:NextPending(start)
+    local group = self.group
+    if not group or #group == 0 then return nil end
+    start = start or 1
+    for step = 0, #group - 1 do
+        local index = (start - 1 + step) % #group + 1
+        if group[index].status == "pending" then return index end
+    end
+    return nil
+end
+
 function ReviewPrompt:StartGroup(list)
-    self.active = true  -- anything queued meanwhile joins this window
     self.group = {}
+    self.groupIndex = 1
     self.groupHidden = false
     for i, data in ipairs(list) do self.group[i] = NewMember(data) end
+    -- A saved note being edited keeps the window; these show once it closes
+    -- (EndEdit).
+    if self.editingReviewID then return end
     self:ShowMember(1)
     pcall(function()
         self.frame.frame:SetAlpha(0)
@@ -1418,13 +1386,12 @@ function ReviewPrompt:GroupAdvance(status)
     if not member then return end
     member.status = status
 
-    local total = #self.group
-    for step = 1, total do
-        local index = (self.groupIndex - 1 + step) % total + 1
-        if self.group[index].status == "pending" then
-            C_Timer.After(0, function() self:ShowMember(index) end)
-            return
-        end
+    local index = self:NextPending(self.groupIndex % #self.group + 1)
+    if index then
+        C_Timer.After(0, function()
+            if self.group and not self.editingReviewID then self:ShowMember(index) end
+        end)
+        return
     end
     self:GroupFinish()
 end
@@ -1437,25 +1404,18 @@ function ReviewPrompt:GroupFinish()
         end
     end
     self.group, self.groupIndex, self.groupHidden = nil, nil, false
-    if self.frame then self.frame:Hide() end
-    self.active = false
+    -- An edit on screen stays open ("/aj notes skip" while editing).
+    if not self.editingReviewID then self:HideWindow() end
     self:UpdateReminders()
-
-    -- Anything that arrived while this window was open gets the usual flow.
-    if #self.queue > 0 then
-        self.batchTotal = #self.queue
-        self.shownCount = 0
-        self:ShowNext()
-    end
 end
 
 ----------------------------------------------------------------------
 -- Putting a group off until later
 ----------------------------------------------------------------------
--- "Later" closes the window but keeps everyone's form, fights and chat in
--- memory. A chat line every 10 minutes, and a tinted minimap button, remind you
--- until they are all saved or skipped. (It is kept in memory only: a /reload
--- or logout drops it.)
+-- "Later" (or the window's X) closes the window but keeps everyone's form,
+-- fights and chat. A chat line every 10 minutes, and a tinted minimap button,
+-- remind you until they are all saved or skipped. They also survive a
+-- /reload or relog for a while (see SavePending below).
 
 local REMINDER_SECONDS = 600
 
@@ -1497,7 +1457,7 @@ end
 
 function ReviewPrompt:GroupLater()
     if not self.group then return end
-    if self.frame then self.frame:Hide() end
+    self:HideWindow()
     self.groupHidden = true
     local waiting = self:PendingCount()
     addon:Print(string.format("Saved for later: %d note%s to write. %s (or left-click the minimap button, or type /aj notes).",
@@ -1512,11 +1472,13 @@ function ReviewPrompt:GroupReopen()
         return
     end
     self.groupHidden = false
-    local show = 1
-    for index, member in ipairs(self.group) do
-        if member.status == "pending" then show = index break end
+    if self.editingReviewID then
+        -- Not over the note being edited: they open when it closes (EndEdit).
+        addon:Print("Your notes waiting open when you close the note you're editing.")
+        self:UpdateReminders()
+        return
     end
-    self:ShowMember(show)
+    self:ShowMember(self:NextPending(1) or 1)
     pcall(function()
         self.frame.frame:SetAlpha(0)
         UIFrameFadeIn(self.frame.frame, 0.25, 0, 1)
@@ -1540,6 +1502,21 @@ function ReviewPrompt:AddToGroup(list, asked)
     for _, data in ipairs(list) do
         table.insert(self.group, NewMember(data))
     end
+    if self.editingReviewID then
+        -- A saved note being edited keeps the window; they show once it
+        -- closes (EndEdit), starting with whoever was asked for.
+        if asked then
+            self.groupHidden = false
+            self.groupIndex = first
+            addon:Print(string.format("Your note on %s opens when you close the note you're editing.",
+                addon:DisplayName(list[1].nameRealm)))
+        elseif self.groupHidden then
+            addon:Print(string.format("%d more note%s added to the ones waiting (%d in all). %s",
+                #list, #list == 1 and "" or "s", self:PendingCount(), NOTES_LINK))
+        end
+        self:UpdateReminders()
+        return
+    end
     if asked then
         local wasHidden = self.groupHidden
         self.groupHidden = false
@@ -1561,7 +1538,9 @@ function ReviewPrompt:AddToGroup(list, asked)
     elseif self.frame and self.frame:IsShown() then
         -- Rebuilt a moment later so the new tabs appear.
         C_Timer.After(0, function()
-            if self.group and not self.groupHidden then self:ShowMember(self.groupIndex or 1) end
+            if self.group and not self.groupHidden and not self.editingReviewID then
+                self:ShowMember(self.groupIndex or 1)
+            end
         end)
     end
 end
@@ -1649,7 +1628,8 @@ function ReviewPrompt:SavePending()
     local db = AlliesJournalDB
     if not db then return end
     db.pendingNotes = nil
-    if not self.group or self.editingReviewID or self:PendingCount() == 0 then return end
+    -- Saved even while a saved note is being edited: they're still waiting.
+    if not self.group or self:PendingCount() == 0 then return end
 
     local chatLog = addon:GetModule("ChatLog")
     local chat = {}
@@ -1662,7 +1642,8 @@ function ReviewPrompt:SavePending()
     db.pendingNotes = {
         savedAt = time(),
         index = self.groupIndex or 1,
-        open = (self.frame and self.frame:IsShown() and not self.groupHidden) and true or false,
+        -- On screen (or behind a note being edited), not put off with Later.
+        open = not self.groupHidden,
         members = self.group,
         chat = chat,
     }
@@ -1674,7 +1655,7 @@ function ReviewPrompt:RestorePending()
     if not saved then return end
     db.pendingNotes = nil  -- used up either way; saved again at the next logout
 
-    if self.group or self.active then return end  -- something has already started
+    if self.group then return end  -- something has already started
     if type(saved) ~= "table" or type(saved.members) ~= "table" or not saved.savedAt then return end
     if time() - saved.savedAt > PENDING_MAX_AGE then return end
 
@@ -1695,9 +1676,8 @@ function ReviewPrompt:RestorePending()
     self.group = members
     self.groupIndex = math.min(saved.index or 1, #members)
     self.groupHidden = true
-    self.active = true
     if self:PendingCount() == 0 then
-        self.group, self.groupIndex, self.groupHidden, self.active = nil, nil, false, false
+        self.group, self.groupIndex, self.groupHidden = nil, nil, false
         return
     end
 

@@ -77,8 +77,20 @@ addon.DEFAULT_LFG_TOOLTIP_TEMPLATE = table.concat({
     "{performanceNote}",
 }, "\n")
 
-local function GenerateReviewID()
-    return string.format("%d-%05d", time(), math.random(0, 99999))
+-- "<time>-<random>", rolled again while `store` already has it. A whole
+-- group's sessions are saved in the same second, and a repeated id would
+-- silently overwrite one player's session with another's (and link both
+-- players to it). Same for notes.
+local function NewID(prefix, store)
+    local id
+    repeat
+        id = string.format("%s%d-%05d", prefix, time(), math.random(0, 99999))
+    until not store[id]
+    return id
+end
+
+local function GenerateReviewID(reviews)
+    return NewID("", reviews)
 end
 
 -- The ruleset name AceDB-3.0 uses in place of a realm on clients where
@@ -292,9 +304,8 @@ function addon:UpdateLastSeen(nameRealm, zone)
 end
 
 -- reviewData: { encounter, role, social, socialNote, performance,
--- performanceNote, dps, hps, groupMaxDps, groupMaxHps, interrupts,
--- dispels, deaths, chat, zone }
--- dps/hps/interrupts/dispels/deaths are the compact aggregate computed
+-- performanceNote, dps, hps, groupMaxDps, groupMaxHps, chat, zone }
+-- dps/hps are the compact aggregate computed
 -- from whichever fights the user selected in the review prompt (see
 -- ReviewCapture:AggregateFights) - flat fields, not a meterSnapshot
 -- sub-object, matching a session's shape. groupMaxDps/groupMaxHps are the
@@ -306,7 +317,7 @@ end
 -- having context for later.
 function addon:AddReview(nameRealm, reviewData)
     local record = self:GetOrCreatePlayer(nameRealm)
-    local id = GenerateReviewID()
+    local id = GenerateReviewID(self.db.global.reviews)
 
     local review = {
         id = id,
@@ -326,9 +337,6 @@ function addon:AddReview(nameRealm, reviewData)
         groupMaxHps = reviewData.groupMaxHps,
         groupTotalDps = reviewData.groupTotalDps,
         groupTotalHps = reviewData.groupTotalHps,
-        interrupts = reviewData.interrupts,
-        dispels = reviewData.dispels,
-        deaths = reviewData.deaths,
         fightsIncluded = reviewData.fightsIncluded or 0,  -- how many fights the user kept checked in the selection UI
         chat = reviewData.chat or {},
         sessionIds = reviewData.sessionIds or {},  -- sessions recorded with this player since their last review
@@ -698,7 +706,7 @@ function addon:RetryRecentAlly(guid, isLast, onlyEntry)
     elseif isLast then
         self.pendingRecentAllies[guid] = nil
         if not pending.quiet and not pending.isFriend and not self:IsFriend(guid) then
-            self:Print(string.format("Couldn't pin %s in Recent Allies - Blizzard doesn't seem to know them yet, or the pin list may be full. /aj resyncrecentallies tries again.", pending.name))
+            self:Print(string.format("Couldn't pin %s in Recent Allies - Blizzard doesn't seem to know them yet, or the pin list may be full. /aj pinjournal tries again.", pending.name))
         end
     end
 end
@@ -809,12 +817,18 @@ local function AddFinderDungeons(add)
 end
 
 -- [place key] = where the name came from. Built once; built again a
--- minute later if the Dungeon Finder had nothing yet.
+-- minute later if the Dungeon Finder had nothing yet, but only a few times:
+-- on a client whose Dungeon Finder never has these dungeons, each rebuild is
+-- 4000 lookups for nothing. Names learned since are added to it as you go
+-- (LearnDungeonPlace).
+local FINDER_TRIES = 3
+
 function addon:DungeonPlaces()
     local cached = self.dungeonPlaces
-    if cached and (cached.finderCount > 0 or GetTime() - cached.builtAt < 60) then
+    if cached and (cached.finderCount > 0 or cached.tries >= FINDER_TRIES or GetTime() - cached.builtAt < 60) then
         return cached.places
     end
+    local tries = (cached and cached.tries or 0) + 1
     local places, finderCount = {}, 0
     local function Add(name, source)
         local key = PlaceKey(name)
@@ -830,7 +844,7 @@ function addon:DungeonPlaces()
         if session.dungeon then Add(session.zone, "your dungeon sessions") end
     end
     for name in pairs(LearnedInstanceNames()) do Add(name, "dungeons you went into") end
-    self.dungeonPlaces = { places = places, finderCount = finderCount, builtAt = GetTime() }
+    self.dungeonPlaces = { places = places, finderCount = finderCount, builtAt = GetTime(), tries = tries }
     return places
 end
 
@@ -888,8 +902,12 @@ end
 -- RunKey), so someone leaving midway stays in the same run. Older sessions
 -- don't: those are put together when they were saved within 2 minutes of
 -- each other in the same place, as before. Notes about a run are kept apart
--- under its id (the time of its first session). groupSize is the most other
--- players seen in the group, when the sessions recorded it.
+-- under its id: its session.run key when the sessions have one, which stays
+-- the same whichever sessions are later cleaned up or forgotten; otherwise
+-- the time of its first session. Notes written before the run key was used
+-- are found under that first-session id (legacyId) and moved when edited.
+-- groupSize is the most other players seen in the group, when the sessions
+-- recorded it.
 function addon:GetRuns()
     local g = self.db.global
     local owner = {}
@@ -907,7 +925,8 @@ function addon:GetRuns()
 
     local function NewRun(s, zone)
         return {
-            id = "run" .. s.date, date = s.date, zone = zone, lastDate = s.date,
+            id = "run" .. (s.run or s.date), legacyId = s.run and ("run" .. s.date) or nil,
+            date = s.date, zone = zone, lastDate = s.date,
             members = {}, sessionIds = {}, groupedSeconds = 0, combatSeconds = 0,
             bosses = 0, wipes = 0, mobs = 0,
             -- [nameRealm] = { sessionId, ... }: that person's sessions in
@@ -954,16 +973,21 @@ function addon:GetRuns()
     end
 
     local notes = g.runNotes or {}
-    for _, run in ipairs(runs) do run.note = notes[run.id] or "" end
+    for _, run in ipairs(runs) do
+        run.note = notes[run.id] or (run.legacyId and notes[run.legacyId]) or ""
+    end
     table.sort(runs, function(a, b) return a.date > b.date end)
     return runs
 end
 
-function addon:SetRunNote(runId, text)
+-- legacyId (optional): where an older note on this run was kept, cleared so
+-- the note lives only under runId from now on.
+function addon:SetRunNote(runId, text, legacyId)
     local g = self.db.global
     g.runNotes = g.runNotes or {}
     text = strtrim(text or "")
     g.runNotes[runId] = text ~= "" and text or nil
+    if legacyId and legacyId ~= runId then g.runNotes[legacyId] = nil end
 end
 
 function addon:DeleteReview(nameRealm, id)
@@ -1158,12 +1182,12 @@ function addon:SearchPlayers(query, classOf, extra)
     return list
 end
 
-local function GenerateSessionID()
-    return string.format("s%d-%05d", time(), math.random(0, 99999))
+local function GenerateSessionID(sessions)
+    return NewID("s", sessions)
 end
 
 -- sessionData: { zone, groupedSeconds, combatSeconds, dps, hps,
--- groupMaxDps, groupMaxHps, interrupts, dispels, deaths } - deliberately
+-- groupMaxDps, groupMaxHps } - deliberately
 -- compact, one flat record per session with no chat and no per-fight
 -- breakdown (that detail only exists transiently in ReviewCapture.fights
 -- while still grouped, and only survives long-term if a review gets
@@ -1175,7 +1199,7 @@ end
 -- see RosterTracker's session-eligibility gate for when this gets called.
 function addon:AddSession(nameRealm, sessionData)
     local record = self:GetOrCreatePlayer(nameRealm)
-    local id = GenerateSessionID()
+    local id = GenerateSessionID(self.db.global.sessions)
 
     local session = {
         id = id,
@@ -1189,9 +1213,6 @@ function addon:AddSession(nameRealm, sessionData)
         groupMaxHps = sessionData.groupMaxHps,
         groupTotalDps = sessionData.groupTotalDps,
         groupTotalHps = sessionData.groupTotalHps,
-        interrupts = sessionData.interrupts,
-        dispels = sessionData.dispels,
-        deaths = sessionData.deaths,
         -- What happened while grouped; small numbers, left out when zero.
         role = sessionData.role,
         character = sessionData.character,
@@ -1237,8 +1258,6 @@ function addon:ArchiveSession(record, session)
     archive.bosses = (archive.bosses or 0) + (session.bosses or 0)
     archive.quests = (archive.quests or 0) + (session.quests or 0)
     archive.mobs = (archive.mobs or 0) + (session.mobs or 0)
-    archive.interrupts = (archive.interrupts or 0) + (session.interrupts or 0)
-    archive.dispels = (archive.dispels or 0) + (session.dispels or 0)
     if session.role then
         archive.roles = archive.roles or {}
         archive.roles[session.role] = (archive.roles[session.role] or 0) + 1
@@ -1252,7 +1271,7 @@ end
 -- Totals for the "Together so far" lines: every recorded session plus the
 -- totals kept from sessions that were cleaned up.
 function addon:GetTogetherStats(nameRealm)
-    local stats = { sessions = 0, seconds = 0, dungeons = 0, bosses = 0, quests = 0, mobs = 0, interrupts = 0, dispels = 0, roles = {} }
+    local stats = { sessions = 0, seconds = 0, dungeons = 0, bosses = 0, quests = 0, mobs = 0, roles = {} }
     local record = self.db.global.players[nameRealm]
     if not record then return stats end
     local archive = record.archive
@@ -1263,8 +1282,6 @@ function addon:GetTogetherStats(nameRealm)
         stats.bosses = archive.bosses or 0
         stats.quests = archive.quests or 0
         stats.mobs = archive.mobs or 0
-        stats.interrupts = archive.interrupts or 0
-        stats.dispels = archive.dispels or 0
         stats.first, stats.last = archive.first, archive.last
         for role, count in pairs(archive.roles or {}) do stats.roles[role] = count end
     end
@@ -1275,8 +1292,6 @@ function addon:GetTogetherStats(nameRealm)
         stats.bosses = stats.bosses + (session.bosses or 0)
         stats.quests = stats.quests + (session.quests or 0)
         stats.mobs = stats.mobs + (session.mobs or 0)
-        stats.interrupts = stats.interrupts + (session.interrupts or 0)
-        stats.dispels = stats.dispels + (session.dispels or 0)
         if session.role then stats.roles[session.role] = (stats.roles[session.role] or 0) + 1 end
         if session.date then
             stats.first = stats.first and math.min(stats.first, session.date) or session.date
@@ -2093,6 +2108,65 @@ function addon:ApplySessionCleanup(eligible)
     return #eligible
 end
 
+local function DeepCopy(value)
+    if type(value) ~= "table" then return value end
+    local copy = {}
+    for k, v in pairs(value) do copy[k] = DeepCopy(v) end
+    return copy
+end
+
+-- Imported values win over the current ones, field by field; anything the
+-- import has nothing for (a setting added since it was made) keeps its value.
+-- Lists (custom tags, colors) are taken whole rather than merged by position.
+local function MergeSettings(into, from)
+    for key, value in pairs(from) do
+        if type(value) == "table" and type(into[key]) == "table" and #value == 0 and next(value) ~= nil then
+            MergeSettings(into[key], value)
+        else
+            into[key] = DeepCopy(value)
+        end
+    end
+end
+
+-- One player from an export. Someone the journal doesn't have is taken
+-- whole, so their class, tags, nickname, totals and Recent Allies log come
+-- too. For someone it has, their notes and sessions are joined, the later
+-- "last seen" wins, and anything else is only filled in where the journal has
+-- nothing: never added together, since an export is usually of this same
+-- journal (adding would double trades and cleaned-up totals).
+local function ImportPlayer(players, nameRealm, from)
+    local record = players[nameRealm]
+    if not record then
+        record = DeepCopy(from)
+        record.reviews, record.sessions = {}, {}
+        players[nameRealm] = record
+    end
+    record.nameRealm = nameRealm
+    record.reviews = record.reviews or {}
+    record.sessions = record.sessions or {}
+    if type(record.lastSeen) ~= "table" then record.lastSeen = {} end
+
+    for _, key in ipairs({ "reviews", "sessions" }) do
+        local list, have = record[key], {}
+        for _, id in ipairs(list) do have[id] = true end
+        for _, id in ipairs(type(from[key]) == "table" and from[key] or {}) do
+            if not have[id] then
+                have[id] = true
+                table.insert(list, id)
+            end
+        end
+    end
+
+    local seen = from.lastSeen
+    if type(seen) == "table" and seen.date and (not record.lastSeen.date or seen.date > record.lastSeen.date) then
+        record.lastSeen.date, record.lastSeen.zone = seen.date, seen.zone
+    end
+
+    for key, value in pairs(from) do
+        if record[key] == nil then record[key] = DeepCopy(value) end
+    end
+end
+
 -- Always merges, never replaces: existing reviews/players win, only
 -- genuinely new IDs get added - so restoring an old backup can never undo
 -- anything added since it was made.
@@ -2138,51 +2212,33 @@ function addon:ImportData(text)
 
     if type(imported.players) == "table" then
         for nameRealm, importedRecord in pairs(imported.players) do
-            local record = self:GetOrCreatePlayer(nameRealm)
-            local existingReviewIDs = {}
-            for _, id in ipairs(record.reviews) do existingReviewIDs[id] = true end
-
-            if type(importedRecord.reviews) == "table" then
-                for _, id in ipairs(importedRecord.reviews) do
-                    if not existingReviewIDs[id] then
-                        table.insert(record.reviews, id)
-                        existingReviewIDs[id] = true
-                    end
-                end
+            if type(nameRealm) == "string" and type(importedRecord) == "table" then
+                ImportPlayer(self.db.global.players, nameRealm, importedRecord)
+                playersTouched = playersTouched + 1
             end
-
-            local existingSessionIDs = {}
-            for _, id in ipairs(record.sessions) do existingSessionIDs[id] = true end
-
-            if type(importedRecord.sessions) == "table" then
-                for _, id in ipairs(importedRecord.sessions) do
-                    if not existingSessionIDs[id] then
-                        table.insert(record.sessions, id)
-                        existingSessionIDs[id] = true
-                    end
-                end
-            end
-
-            if importedRecord.lastSeen and importedRecord.lastSeen.date
-                and (not record.lastSeen.date or importedRecord.lastSeen.date > record.lastSeen.date) then
-                record.lastSeen.date = importedRecord.lastSeen.date
-                record.lastSeen.zone = importedRecord.lastSeen.zone
-            end
-
-            playersTouched = playersTouched + 1
         end
     end
 
-    -- Unlike reviews/players, settings aren't additive records - there's
-    -- nothing sensible to "merge" field by field, so an imported settings
-    -- table replaces the current one outright (this is also how /pr
-    -- options values get backed up and restored, per user request, since
-    -- they're just as exposed to losing their SavedVariables).
+    -- Run notes: only the ones the journal doesn't have.
+    if type(imported.runNotes) == "table" then
+        local runNotes = self.db.global.runNotes
+        for id, note in pairs(imported.runNotes) do
+            if runNotes[id] == nil and type(note) == "string" then runNotes[id] = note end
+        end
+    end
+
+    -- Settings aren't additive records, so the imported values win (this is
+    -- also how /aj options values get backed up and restored, since they're
+    -- just as exposed to losing their SavedVariables). They're merged in
+    -- field by field rather than swapped for the whole table: an export made
+    -- before a setting existed has nothing for it, and the current value
+    -- (or its default) has to stay or that part of the addon errors.
     local settingsRestored = false
     if type(imported.settings) == "table" then
-        self.db.global.settings = imported.settings
+        MergeSettings(self.db.global.settings, imported.settings)
         settingsRestored = true
     end
+    self.storageSizes = nil
 
     return true, playersTouched, reviewsMerged, settingsRestored, sessionsMerged
 end

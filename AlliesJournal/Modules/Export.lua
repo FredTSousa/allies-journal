@@ -63,6 +63,9 @@ function Export:ShowImport()
             if ok then
                 addon:Print(string.format("Import complete: %d player(s) merged, %d new notes, %d new session(s) added%s.",
                     a, b, sessionsMerged or 0, settingsRestored and ", settings restored" or ""))
+                -- Restored settings that act on their own: chat listening and the minimap button.
+                pcall(function() addon:GetModule("ChatLog"):ApplySetting() end)
+                pcall(function() addon:GetModule("MinimapButton"):Refresh() end)
                 addon:GetModule("Browser"):RefreshIfShown()
                 pcall(function() addon:GetModule("Options"):Refresh() end)
                 self.importFrame:Hide()

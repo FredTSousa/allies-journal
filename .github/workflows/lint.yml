@@ -1,0 +1,35 @@
+name: Lint
+
+# Runs luacheck (settings in .luacheckrc) on every push and pull request.
+# There's no Lua on the development machine, so this is where a syntax error
+# gets caught before a release. A syntax error fails the check. Warnings
+# (an unknown global, an unused variable...) are listed in the log and on
+# the changed lines but don't fail it: the list of game globals in
+# .luacheckrc is kept by hand, so a new API call can show up as a warning
+# until it's added there.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  luacheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install luacheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua-check
+      - name: Run luacheck
+        run: |
+          set +e
+          luacheck AlliesJournal --no-color --codes --formatter plain | tee luacheck.txt
+          code=${PIPESTATUS[0]}
+          # Warnings as annotations on the lines they're about.
+          sed -nE 's/^([^:]+):([0-9]+):([0-9]+): (.*)$/::warning file=\1,line=\2,col=\3::\4/p' luacheck.txt
+          # luacheck exits 0 when clean, 1 for warnings only, 2 or more for
+          # syntax errors or a crash.
+          if [ "$code" -ge 2 ]; then exit "$code"; fi
+          exit 0
