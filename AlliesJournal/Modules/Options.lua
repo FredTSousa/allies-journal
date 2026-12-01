@@ -268,7 +268,7 @@ local function BuildNotes(scroll)
     end)
 
     Section(scroll, "When the note window opens", function(group)
-        AddNote(group, "After a dungeon, or when someone leaves your group, a note window opens for the people you were grouped with. These decide who it opens for. You can always right-click a name to write a note yourself.")
+        AddNote(group, "After a dungeon, or when someone leaves your group, a note window opens for the people you were grouped with. After a raid you're asked first, and pick who. These decide who it opens for. You can always right-click a name to write a note yourself.")
         AddSlider(group, "Only for players I was grouped with for at least (minutes)", 1, 60, 1,
             function() return settings.gateMinutes or 10 end,
             function(v) settings.gateMinutes = v end)

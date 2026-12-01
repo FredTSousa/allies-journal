@@ -64,6 +64,10 @@ RosterTracker.heldRun = nil
 -- runId -> true once the game itself said the run was finished (Group
 -- Finder or Mythic+ completion), so leaving afterwards needn't wait.
 RosterTracker.runEnded = {}
+-- The people from a raid to ask about when it's over (see CollectRaid):
+-- { place, people = { note window entries }, byGuid = { [guid] = true } }.
+-- nil when there's nobody. In memory only.
+RosterTracker.raidNotes = nil
 -- Map ID of the dungeon you're in, or were last in: GetInstanceInfo already
 -- reports the open world by the time the exit is handled.
 RosterTracker.dungeonMapID = nil
@@ -88,7 +92,8 @@ end
 
 -- True while in a raid group or raid instance - or at the moment you leave
 -- one (IsInRaid() is already false then, so the last known state counts).
--- Automatic review prompts and sessions are switched off for these.
+-- No sessions are recorded for these, and instead of the note window opening
+-- for everyone you're asked once, when the raid is over (see CollectRaid).
 function RosterTracker:InRaidContext()
     return IsInRaid() or self.inRaidInstance or self.lastRaid or false
 end
@@ -319,7 +324,9 @@ end
 -- /reload but never ends up in an export; pruned along with askedAt.
 -- outcome: "window", "waiting" (added to notes put off with Later), "chat"
 -- (an [Add a note] link instead of a window), "held" (you left the dungeon
--- and the run is on hold, see LeaveDungeon) or "skipped".
+-- and the run is on hold, see LeaveDungeon), "raid" (kept for the question
+-- at the end of a raid, see CollectRaid), "asked" (that question came) or
+-- "skipped".
 local LOG_PER_PERSON = 6
 
 function RosterTracker:LogDecision(nameRealm, trigger, outcome, detail)
@@ -522,10 +529,11 @@ function RosterTracker:OnRosterUpdate()
     local playerGUID = UnitGUID("player")
     local newRoster = {}
     local runId = self:ActiveRunId()  -- the dungeon run this departure belongs to, if any
-    -- Raids never get automatic prompts or sessions (40 people!), but all the
-    -- data is still captured so any one of them can be reviewed by hand.
-    -- IsInRaid() is already false by the time you've left the group, hence
-    -- the remembered state from the previous update.
+    -- Raids never get sessions or the note window for everyone (40 people!):
+    -- people are kept for one question at the end instead (CollectRaid), and
+    -- all the data is still captured. IsInRaid() is already false by the
+    -- time you've left the group, hence the remembered state from the
+    -- previous update.
     local raidContext = self:InRaidContext()
     self.lastRaid = IsInRaid()
 
@@ -599,12 +607,13 @@ function RosterTracker:OnRosterUpdate()
         -- Not in a group any more means you left or the group broke up.
         local trigger = IsInGroup() and "they left the group" or "the group ended"
         if raidContext then
-            for _, d in ipairs(departed) do
-                self:LogDecision(d.data.nameRealm, trigger, "skipped", "it was a raid - raids never open the note window")
-            end
+            self:CollectRaid(departed, false, runId, trigger)
         else
             self:QueueCandidates(departed, false, runId, trigger)
         end
+        -- Out of the group: any raid you were in is over. (Also catches
+        -- people kept from when this group was still a raid.)
+        if not IsInGroup() then self:AskAboutRaid(trigger) end
         -- The group broke up while a run was on hold: it's over. Everyone was
         -- just asked about on the way out, so only the run's notices are
         -- left - before the tallies are cleared below, since they use them.
@@ -756,16 +765,18 @@ end
 -- you left the dungeon, not when the wait ran out).
 function RosterTracker:QueueEntireRoster(runId, trigger, endedAt)
     trigger = trigger or "the dungeon ended"
-    if self:InRaidContext() then  -- no automatic prompts in raids
-        for _, data in pairs(self.roster) do
-            self:LogDecision(data.nameRealm, trigger, "skipped", "it was a raid - raids never open the note window")
-        end
-        return
-    end
     local candidates = self:RosterCandidates()
-    self:QueueCandidates(candidates, true, runId, trigger, endedAt)
-    -- After the sessions above are recorded, so the counts include this run.
-    self:RunNotices(candidates, runId, endedAt)
+    if self:InRaidContext() then
+        -- A raid: one question about everyone instead of the note window.
+        self:CollectRaid(candidates, true, runId, trigger, endedAt)
+    else
+        self:QueueCandidates(candidates, true, runId, trigger, endedAt)
+        -- After the sessions above are recorded, so the counts include this run.
+        self:RunNotices(candidates, runId, endedAt)
+    end
+    -- The raid is over - or, after a normal run, people kept from when this
+    -- group was still a raid are asked about now too.
+    self:AskAboutRaid(trigger)
 end
 
 -- Runs alongside (not instead of) the review-prompt gate below, on the
@@ -880,6 +891,111 @@ function RosterTracker:SkipReason(c, runId, now)
     return nil
 end
 
+-- Someone has been dealt with for this run (or, in the open world, this
+-- stretch of grouping), so the run's other triggers leave them alone.
+function RosterTracker:MarkReviewHandled(guid, runId)
+    if runId then
+        MarkHandled(self.handledReview, guid, runId)
+    else
+        self.reviewQueued[guid] = true
+    end
+end
+
+-- What the note window needs about a candidate (a ReviewPrompt:QueueBatch
+-- entry). unitStillValid: see QueueCandidates.
+function RosterTracker:NoteEntry(c, runId, unitStillValid)
+    local capture = addon:GetModule("ReviewCapture")
+    local role = c.data.role
+    if unitStillValid and c.data.unit and addon:GetUnitGUID(c.data.unit) == c.guid then
+        role = capture:GetRole(c.data.unit) or role
+    end
+
+    -- Snapshotted here (shallow copy - individual fight tables are never
+    -- mutated after creation, only this list grows) rather than having
+    -- ReviewPrompt read capture:GetFights(guid) live when the prompt is
+    -- actually shown: a queued review isn't necessarily shown immediately
+    -- (it may sit behind others in the same batch, or wait for the end of a
+    -- raid), by which point ClearFights may have already run for this guid.
+    local fights = {}
+    for i, fight in ipairs(capture:GetRunFights(c.guid, runId)) do
+        fights[i] = fight
+    end
+
+    return {
+        nameRealm = c.data.nameRealm,
+        encounter = self:PlaceName(),
+        role = role,
+        guid = c.guid,
+        fights = fights,
+        -- Session window (grouped-since -> now) - lets ReviewPrompt pull
+        -- every C_RecentAllies interaction that happened while actually
+        -- grouped with this person, rather than guessing at the single
+        -- "closest" one.
+        since = self:RunSince(c.since, runId),
+    }
+end
+
+----------------------------------------------------------------------
+-- Raids: one question at the end
+----------------------------------------------------------------------
+-- A raid is too many people for the note window to open on each of them.
+-- Instead, everyone you were with long enough is kept here - as they leave,
+-- and whoever is left when the raid ends - and once it's over you're asked
+-- once whether you want to write notes, and get to pick who
+-- (ReviewPrompt:AskAboutRaid). The same checks as the note window apply
+-- (time together, friends, asked recently). Over means: the group ends, you
+-- leave the dungeon and the wait runs out (see LeaveDungeon), or the
+-- dungeon finishes. No sessions are recorded for raids.
+
+-- Keeps the candidates who pass for the question at the end of the raid.
+-- Same arguments as QueueCandidates.
+function RosterTracker:CollectRaid(candidates, unitStillValid, runId, trigger, endedAt)
+    trigger = trigger or "the group changed"
+    if addon.db.global.settings.paused then
+        for _, c in ipairs(candidates) do
+            self:LogDecision(c.data.nameRealm, trigger, "skipped", "recording was paused (/aj pause)")
+        end
+        return
+    end
+
+    for _, c in ipairs(candidates) do
+        local nameRealm = c.data.nameRealm
+        local skip = self:SkipReason(c, runId, endedAt)
+        if skip then
+            self:LogDecision(nameRealm, trigger, "skipped", skip)
+        else
+            local pending = self.raidNotes
+            if not pending then
+                pending = { place = self:PlaceName(), people = {}, byGuid = {} }
+                self.raidNotes = pending
+            end
+            self:MarkReviewHandled(c.guid, runId)
+            -- Someone who left and came back is kept once, from the first time.
+            if not pending.byGuid[c.guid] then
+                pending.byGuid[c.guid] = true
+                local entry = self:NoteEntry(c, runId, unitStillValid)
+                entry.together = math.max(0, (endedAt or time()) - (entry.since or time()))
+                table.insert(pending.people, entry)
+                self:LogDecision(nameRealm, trigger, "raid",
+                    "it was a raid, so they're kept for one question about notes when it's over")
+            end
+        end
+    end
+end
+
+-- The raid is over: asks about everyone kept for it, if anyone.
+function RosterTracker:AskAboutRaid(trigger)
+    local pending = self.raidNotes
+    self.raidNotes = nil
+    if not pending or #pending.people == 0 then return end
+    for _, entry in ipairs(pending.people) do
+        self:MarkAsked(entry.nameRealm)
+        self:LogDecision(entry.nameRealm, trigger or "the raid ended", "asked",
+            "the raid was over, so you were asked whether to write notes, and on whom")
+    end
+    addon:GetModule("ReviewPrompt"):AskAboutRaid(pending.people, pending.place)
+end
+
 -- unitStillValid: true when candidates come from the live roster (instance
 -- complete) so a fresh role read is possible; false when the player has
 -- already left the group (leave/kick), where only the last cached read exists.
@@ -896,40 +1012,17 @@ function RosterTracker:QueueCandidates(candidates, unitStillValid, runId, trigge
     end
     self:CheckSessionEligibility(candidates, runId, nil, endedAt)
 
-    local capture = addon:GetModule("ReviewCapture")
     local batch, offers = {}, {}
 
     for _, c in ipairs(candidates) do
         local nameRealm = c.data.nameRealm
-        local since = self:RunSince(c.since, runId)
         local skip = self:SkipReason(c, runId, endedAt)
 
         if skip then
             self:LogDecision(nameRealm, trigger, "skipped", skip)
         else
-            if runId then
-                MarkHandled(self.handledReview, c.guid, runId)
-            else
-                self.reviewQueued[c.guid] = true
-            end
+            self:MarkReviewHandled(c.guid, runId)
             self:MarkAsked(c.data.nameRealm)
-
-            local role = c.data.role
-            if unitStillValid and c.data.unit and addon:GetUnitGUID(c.data.unit) == c.guid then
-                role = capture:GetRole(c.data.unit) or role
-            end
-
-            -- Snapshotted here (shallow copy - individual fight tables
-            -- are never mutated after creation, only this list grows)
-            -- rather than having ReviewPrompt read capture:GetFights(guid)
-            -- live when the prompt is actually shown: a queued review
-            -- isn't necessarily shown immediately (it may sit behind
-            -- others in the same batch), by which point ClearFights
-            -- below may have already run for this guid.
-            local fights = {}
-            for i, fight in ipairs(capture:GetRunFights(c.guid, runId)) do
-                fights[i] = fight
-            end
 
             local knownWell = self:KnownWell(nameRealm)
             if knownWell then
@@ -937,18 +1030,7 @@ function RosterTracker:QueueCandidates(candidates, unitStillValid, runId, trigge
                     "you have %d notes on them, so you got an [Add a note] link in chat instead of the window",
                     #addon:GetReviewsForPlayer(nameRealm)))
             end
-            table.insert(knownWell and offers or batch, {
-                nameRealm = c.data.nameRealm,
-                encounter = self:PlaceName(),
-                role = role,
-                guid = c.guid,
-                fights = fights,
-                -- Session window (grouped-since -> now) - lets
-                -- ReviewPrompt pull every C_RecentAllies interaction that
-                -- happened while actually grouped with this person,
-                -- rather than guessing at the single "closest" one.
-                since = since,
-            })
+            table.insert(knownWell and offers or batch, self:NoteEntry(c, runId, unitStillValid))
         end
     end
 
@@ -1025,10 +1107,10 @@ function RosterTracker:LeaveDungeon()
     local runId = self.currentRunId
     local settings = addon.db.global.settings
     local waitMinutes = settings.exitWaitMinutes or 10
-    -- Nothing worth holding: no wait set, no group, a raid group (never
-    -- asked), recording paused, or a run the game already said was over
-    -- (a Group Finder or Mythic+ completion, which has asked already).
-    if waitMinutes <= 0 or not runId or not next(self.roster) or self:InRaidContext()
+    -- Nothing worth holding: no wait set, no group, recording paused, or a
+    -- run the game already said was over (a Group Finder or Mythic+
+    -- completion, which has asked already).
+    if waitMinutes <= 0 or not runId or not next(self.roster)
         or settings.paused or self.runEnded[runId] then
         self:QueueEntireRoster(runId, "you left the dungeon")
         return
@@ -1036,6 +1118,10 @@ function RosterTracker:LeaveDungeon()
 
     local now = time()
     local candidates = self:RosterCandidates()
+    -- A raid group in a dungeon (Upper Blackrock Spire): held the same way,
+    -- but it ends in the one question about notes (see CollectRaid) and
+    -- records no sessions.
+    local raid = self:InRaidContext() and true or nil
     local held = {
         runId = runId,
         mapID = self.dungeonMapID,
@@ -1044,22 +1130,26 @@ function RosterTracker:LeaveDungeon()
         waitMinutes = waitMinutes,
         members = candidates,  -- for the notices, if the group breaks up meanwhile
         sessions = {},
+        raid = raid,
     }
     self.heldRun = held
-    self:CheckSessionEligibility(candidates, runId, held.sessions, now)
+    if not raid then self:CheckSessionEligibility(candidates, runId, held.sessions, now) end
 
-    -- Said only when someone would get the window (or the chat link) if the
-    -- run ended now, so a short visit doesn't print a line about nothing.
+    -- Said only when someone would get the window (or the chat link, or the
+    -- raid's question) if the run ended now, so a short visit doesn't print
+    -- a line about nothing.
     for _, c in ipairs(candidates) do
         if not self:SkipReason(c, runId, now) then
             held.announced = true
             self:LogDecision(c.data.nameRealm, "you left the dungeon", "held", string.format(
-                "the window waits %d min in case you go back in", waitMinutes))
+                "%s waits %d min in case you go back in", raid and "the question about notes" or "the window", waitMinutes))
         end
     end
+    if raid and self.raidNotes then held.announced = true end
     if held.announced then
-        addon:Print(string.format("Left %s - the note window waits %d min in case you go back in. %s",
-            held.name, waitMinutes, ASK_NOW_LINK))
+        addon:Print(string.format("Left %s - %s %d min in case you go back in. %s", held.name,
+            raid and "you'll be asked about notes on the raid in" or "the note window waits",
+            waitMinutes, ASK_NOW_LINK))
     end
 
     C_Timer.After(waitMinutes * 60, function()
@@ -1102,13 +1192,13 @@ function RosterTracker:FinishHeldRun(trigger, groupEnded)
     -- heldRun is cleared only afterwards: until then PlaceName still names
     -- the dungeon, however long the wait was.
     if groupEnded then
-        self:RunNotices(held.members, held.runId, held.leftAt)
+        if not held.raid then self:RunNotices(held.members, held.runId, held.leftAt) end
     else
         -- Only the people who were in the run when you left and are still
         -- here: anyone who left meanwhile was asked about as they went, and
         -- anyone who joined during the break wasn't in the dungeon. Not
-        -- QueueEntireRoster, whose raid check is about the run - and this
-        -- run wasn't a raid when you left it (see LeaveDungeon).
+        -- QueueEntireRoster, whose raid check is about the group now - and
+        -- what counts is whether it was a raid when you left (see LeaveDungeon).
         local candidates = {}
         for _, c in ipairs(held.members) do
             local data = self.roster[c.guid]
@@ -1116,9 +1206,15 @@ function RosterTracker:FinishHeldRun(trigger, groupEnded)
                 table.insert(candidates, { guid = c.guid, data = data, since = c.since })
             end
         end
-        self:QueueCandidates(candidates, true, held.runId, trigger, held.leftAt)
-        self:RunNotices(candidates, held.runId, held.leftAt)
+        if held.raid then
+            self:CollectRaid(candidates, true, held.runId, trigger, held.leftAt)
+        else
+            self:QueueCandidates(candidates, true, held.runId, trigger, held.leftAt)
+            self:RunNotices(candidates, held.runId, held.leftAt)
+        end
     end
+    -- The raid's question (anyone who left during it was kept for this).
+    self:AskAboutRaid(trigger)
     if self.heldRun == held then self.heldRun = nil end
 end
 
@@ -1283,6 +1379,8 @@ local OUTCOME_LABELS = {
     window = "|cff40ff40window opened|r",
     waiting = "|cffffd100added to Later|r",
     held = "|cffffd100on hold|r",
+    raid = "|cffffd100kept for the raid's question|r",
+    asked = "|cff40ff40asked after the raid|r",
     chat = "|cff40ff40chat link|r",
     skipped = "|cffff9933no window|r",
 }
@@ -1316,11 +1414,20 @@ function RosterTracker:ExplainPrompt(input)
     -- A dungeon you walked out of whose run hasn't ended yet.
     local held = self.heldRun
     if held then
+        local what = held.raid and "the question about notes on" or "the note window for"
         if held.due then
-            table.insert(lines, string.format("the note window for %s opens when you're out of combat", held.name))
+            table.insert(lines, string.format("%s %s comes when you're out of combat", what, held.name))
         else
-            table.insert(lines, string.format("the note window for %s waits another %s in case you go back in",
-                held.name, FormatDuration(math.max(0, held.leftAt + held.waitMinutes * 60 - now))))
+            table.insert(lines, string.format("%s %s waits another %s in case you go back in",
+                what, held.name, FormatDuration(math.max(0, held.leftAt + held.waitMinutes * 60 - now))))
+        end
+    end
+    if self.raidNotes then
+        for _, entry in ipairs(self.raidNotes.people) do
+            if entry.nameRealm == nameRealm then
+                table.insert(lines, "they're on the list you'll be asked about when the raid is over")
+                break
+            end
         end
     end
 
@@ -1343,7 +1450,7 @@ function RosterTracker:ExplainPrompt(input)
         local since = self:RunSince(self.groupedSince[guid], runId)
         local gate = self:GetGateSeconds()
         if self:InRaidContext() then
-            table.insert(lines, "you're in a raid, which never opens the note window")
+            table.insert(lines, "you're in a raid: instead of the note window, you're asked once when it's over whether to write notes, and on whom")
         end
         if since then
             local together = now - since

@@ -1435,6 +1435,8 @@ hooksecurefunc("SetItemRef", function(link)
             addon:GetModule("Diary"):ShowRuns()
         elseif action == "endrun" then
             addon:GetModule("RosterTracker"):EndHeldRunNow()
+        elseif action == "raid" then
+            addon:GetModule("ReviewPrompt"):ShowRaidPicker(tonumber((select(4, strsplit(":", link)))))
         elseif action == "player" then
             local nameRealm = select(4, strsplit(":", link))
             if nameRealm then addon:GetModule("Browser"):ShowPlayer(nameRealm) end
@@ -1593,6 +1595,182 @@ function ReviewPrompt:TakeOffer(id)
     end
     self.offers[id] = nil
     self:QueueBatch(list, true)
+end
+
+----------------------------------------------------------------------
+-- After a raid: asked first, then you pick who
+----------------------------------------------------------------------
+-- A raid is too many people to open the note window on each of them, so
+-- when one is over (RosterTracker:AskAboutRaid) a popup and a chat line ask
+-- whether you want to write notes. Yes opens a list of the people you were
+-- with long enough; tick the ones you want and only they go to the note
+-- window. The chat line's link opens the list again later, for the last
+-- few raids (in memory only).
+
+local RAID_OFFERS_KEPT = 3
+
+ReviewPrompt.raidOffers = {}  -- id -> { place, people = list of QueueBatch entries }
+ReviewPrompt.raidCounter = 0
+
+local function RaidLink(id)
+    return string.format("|cff40ff40|Haddon:AlliesJournal:raid:%d|h[Choose who]|h|r", id)
+end
+
+local function PeopleCount(n)
+    return n == 1 and "the 1 person" or string.format("the %d people", n)
+end
+
+StaticPopupDialogs["ALLIESJOURNAL_RAID_NOTES"] = {
+    text = "Your raid in %s is over.\n\nDo you want to write notes on any of %s you played with?",
+    button1 = "Choose who",
+    button2 = "Not now",
+    OnAccept = function(_, data)
+        addon:GetModule("ReviewPrompt"):ShowRaidPicker(data and data.id)
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+-- list: QueueBatch entries, each with `together` (seconds in the raid).
+function ReviewPrompt:AskAboutRaid(list, place)
+    if not list or #list == 0 then return end
+    place = place or "Unknown"
+    self.raidCounter = self.raidCounter + 1
+    local id = self.raidCounter
+    self.raidOffers[id] = { place = place, people = list }
+    self.raidOffers[id - RAID_OFFERS_KEPT] = nil
+
+    addon:Print(string.format("Your raid in %s is over. Want to write notes on any of %s you played with? %s",
+        place, PeopleCount(#list), RaidLink(id)))
+    StaticPopup_Show("ALLIESJOURNAL_RAID_NOTES", place, PeopleCount(#list), { id = id })
+end
+
+local function RaidDuration(seconds)
+    seconds = math.floor(seconds or 0)
+    local h, m = math.floor(seconds / 3600), math.floor(seconds % 3600 / 60)
+    if h > 0 then return string.format("%dh %02dm", h, m) end
+    return string.format("%dm", m)
+end
+
+-- The list of who was in the raid, to tick the ones you want notes on.
+function ReviewPrompt:ShowRaidPicker(id)
+    local offer = id and self.raidOffers[id]
+    if not offer or #offer.people == 0 then
+        addon:Print("That list has expired. You can still right-click someone's name to write a note.")
+        return
+    end
+    -- Opened from the chat link while the popup is still up.
+    pcall(StaticPopup_Hide, "ALLIESJOURNAL_RAID_NOTES")
+
+    local height = 480
+    local frame = self.raidFrame
+    if not frame then
+        frame = addon:CreateWindow()
+        frame.frame:SetFrameStrata("DIALOG")
+        -- List, like the note window: the names scroll, the buttons stay put.
+        frame:SetLayout("List")
+        frame:EnableResize(false)
+        frame:SetWidth(380)
+        frame:SetHeight(height)
+        frame:SetCallback("OnClose", function(widget) widget:Hide() end)
+        self.raidFrame = frame
+    end
+    frame:ReleaseChildren()
+    frame:SetTitle("Allies Journal - Raid notes")
+    frame:Show()
+    frame.frame:Raise()
+
+    local intro = AceGUI:Create("Label")
+    intro:SetFullWidth(true)
+    intro:SetText(string.format("|cffffd100%s|r\nTick the people you want to write notes on.", offer.place))
+    frame:AddChild(intro)
+
+    local picked, count = {}, 0
+    local write
+
+    local scroll = AceGUI:Create("ScrollFrame")
+    scroll:SetLayout("List")
+    scroll:SetFullWidth(true)
+    scroll:SetHeight(height - 150 - addon.windowExtra)
+    frame:AddChild(scroll)
+
+    local boxes = {}
+    for i, data in ipairs(offer.people) do
+        local details = {}
+        if data.role and ROLE_LABELS[data.role] then table.insert(details, ROLE_LABELS[data.role]) end
+        if data.together and data.together > 0 then table.insert(details, RaidDuration(data.together) .. " together") end
+        local notes = #addon:GetReviewsForPlayer(data.nameRealm)
+        if notes > 0 then table.insert(details, notes == 1 and "1 note already" or (notes .. " notes already")) end
+
+        local box = AceGUI:Create("CheckBox")
+        box:SetFullWidth(true)
+        box:SetLabel(ClassColoredName(data))
+        if #details > 0 then box:SetDescription(table.concat(details, "  -  ")) end
+        box:SetValue(false)
+        box:SetCallback("OnValueChanged", function(_, _, value)
+            if value and not picked[i] then count = count + 1 elseif not value and picked[i] then count = count - 1 end
+            picked[i] = value and true or nil
+            write:SetText(count > 0 and string.format("Write notes (%d)", count) or "Write notes")
+            write:SetDisabled(count == 0)
+        end)
+        scroll:AddChild(box)
+        boxes[i] = box
+    end
+
+    local function TickAll(value)
+        for i, box in ipairs(boxes) do
+            box:SetValue(value)
+            picked[i] = value or nil
+        end
+        count = value and #boxes or 0
+        write:SetText(count > 0 and string.format("Write notes (%d)", count) or "Write notes")
+        write:SetDisabled(count == 0)
+    end
+
+    local row = AceGUI:Create("SimpleGroup")
+    row:SetFullWidth(true)
+    row:SetLayout("Flow")
+    frame:AddChild(row)
+
+    local all = AceGUI:Create("Button")
+    all:SetText("All")
+    all:SetRelativeWidth(0.24)
+    all:SetCallback("OnClick", function() TickAll(true) end)
+    row:AddChild(all)
+
+    local none = AceGUI:Create("Button")
+    none:SetText("None")
+    none:SetRelativeWidth(0.24)
+    none:SetCallback("OnClick", function() TickAll(false) end)
+    row:AddChild(none)
+
+    local later = AceGUI:Create("Button")
+    later:SetText("Not now")
+    later:SetRelativeWidth(0.48)
+    later:SetCallback("OnClick", function() frame:Hide() end)
+    row:AddChild(later)
+
+    write = AceGUI:Create("Button")
+    write:SetText("Write notes")
+    write:SetFullWidth(true)
+    write:SetDisabled(true)
+    StyleAsPrimary(write)
+    write:SetCallback("OnClick", function()
+        -- The ones picked go to the note window; the rest stay on the list,
+        -- so the chat link can still open it for them.
+        local chosen, rest = {}, {}
+        for i, data in ipairs(offer.people) do
+            table.insert(picked[i] and chosen or rest, data)
+        end
+        if #chosen == 0 then return end
+        offer.people = rest
+        if #rest == 0 then self.raidOffers[id] = nil end
+        frame:Hide()
+        self:QueueBatch(chosen, true)
+    end)
+    frame:AddChild(write)
 end
 
 -- Starts or stops the repeating chat reminder and the minimap tint to match

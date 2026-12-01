@@ -42,7 +42,7 @@ read_globals = {
     "GetNumGroupMembers", "GetNumWhoResults", "GetPlayerInfoByGUID", "GetRealZoneText",
     "GetRealmID", "GetRealmName", "GetTime", "GetWhoInfo", "GetZoneText", "HideUIPanel",
     "InCombatLockdown", "IsInGroup", "IsInInstance", "IsInRaid", "IsShiftKeyDown",
-    "LibStub", "PlaySound", "RegionalUniqueNamesEnabled", "SendWho", "StaticPopup_Show",
+    "LibStub", "PlaySound", "RegionalUniqueNamesEnabled", "SendWho", "StaticPopup_Hide", "StaticPopup_Show",
     "UIFrameFadeIn", "UIFrameFlash", "UIFrameFlashStop", "UnitClass", "UnitExists",
     "UnitFactionGroup", "UnitGUID", "UnitGroupRolesAssigned", "UnitIsDeadOrGhost",
     "UnitIsFriend", "UnitIsPlayer", "UnitIsUnit", "UnitLevel", "UnitName", "UnitRace",
