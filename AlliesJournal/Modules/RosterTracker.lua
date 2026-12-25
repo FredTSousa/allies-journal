@@ -92,8 +92,8 @@ end
 
 -- True while in a raid group or raid instance - or at the moment you leave
 -- one (IsInRaid() is already false then, so the last known state counts).
--- No sessions are recorded for these, and instead of the note window opening
--- for everyone you're asked once, when the raid is over (see CollectRaid).
+-- Instead of the note window opening for everyone you're asked once, when
+-- the raid is over (see CollectRaid). Sessions are recorded as for any run.
 function RosterTracker:InRaidContext()
     return IsInRaid() or self.inRaidInstance or self.lastRaid or false
 end
@@ -155,7 +155,7 @@ function RosterTracker:SaveRun()
     local db = AlliesJournalDB
     if not db then return end
     local runId = self.currentRunId
-    if not runId or not next(self.roster) or self:InRaidContext() then return end
+    if not runId or not next(self.roster) then return end
     -- On a corpse run the map is the open world's, which would stop the run
     -- being picked up again in the dungeon; the last save from inside stands.
     if self.corpseRun then return end
@@ -481,9 +481,7 @@ local function UnitDetails(unit, previous)
 end
 
 -- Counts a boss kill, a wipe or a quest hand-in for everyone in the group.
--- Raids are left out: they never produce sessions.
 function RosterTracker:Tally(field)
-    if self:InRaidContext() then return end
     local key = self.currentRunId or 0
     for guid in pairs(self.roster) do
         local byRun = self.tally[guid]
@@ -529,9 +527,9 @@ function RosterTracker:OnRosterUpdate()
     local playerGUID = UnitGUID("player")
     local newRoster = {}
     local runId = self:ActiveRunId()  -- the dungeon run this departure belongs to, if any
-    -- Raids never get sessions or the note window for everyone (40 people!):
-    -- people are kept for one question at the end instead (CollectRaid), and
-    -- all the data is still captured. IsInRaid() is already false by the
+    -- Raids never get the note window for everyone (40 people!): people are
+    -- kept for one question at the end instead (CollectRaid), and sessions
+    -- and all the data are still recorded. IsInRaid() is already false by the
     -- time you've left the group, hence the remembered state from the
     -- previous update.
     local raidContext = self:InRaidContext()
@@ -945,7 +943,8 @@ end
 -- (ReviewPrompt:AskAboutRaid). The same checks as the note window apply
 -- (time together, friends, asked recently). Over means: the group ends, you
 -- leave the dungeon and the wait runs out (see LeaveDungeon), or the
--- dungeon finishes. No sessions are recorded for raids.
+-- dungeon finishes. Sessions are recorded as for any run (until December 2026
+-- they weren't, see addon:RebuildRaidRuns), so a raid shows on the Runs list.
 
 -- Keeps the candidates who pass for the question at the end of the raid.
 -- Same arguments as QueueCandidates.
@@ -957,6 +956,7 @@ function RosterTracker:CollectRaid(candidates, unitStillValid, runId, trigger, e
         end
         return
     end
+    self:CheckSessionEligibility(candidates, runId, nil, endedAt)
 
     for _, c in ipairs(candidates) do
         local nameRealm = c.data.nameRealm
@@ -1119,8 +1119,7 @@ function RosterTracker:LeaveDungeon()
     local now = time()
     local candidates = self:RosterCandidates()
     -- A raid group in a dungeon (Upper Blackrock Spire): held the same way,
-    -- but it ends in the one question about notes (see CollectRaid) and
-    -- records no sessions.
+    -- but it ends in the one question about notes (see CollectRaid).
     local raid = self:InRaidContext() and true or nil
     local held = {
         runId = runId,
@@ -1133,7 +1132,7 @@ function RosterTracker:LeaveDungeon()
         raid = raid,
     }
     self.heldRun = held
-    if not raid then self:CheckSessionEligibility(candidates, runId, held.sessions, now) end
+    self:CheckSessionEligibility(candidates, runId, held.sessions, now)
 
     -- Said only when someone would get the window (or the chat link, or the
     -- raid's question) if the run ended now, so a short visit doesn't print

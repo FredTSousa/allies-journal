@@ -1993,7 +1993,8 @@ function Browser:ShowHistory(nameRealm)
         local lines = {
             string.format("|cffffd100%s|r  %s%s%s|r", session.zone or "Unknown", GRAY, dateStr,
                 session.character and ("  on " .. addon:DisplayName(session.character)) or ""),
-            string.format("Grouped %s  -  in combat %s", FormatDuration(session.groupedSeconds), FormatDuration(session.combatSeconds)),
+            session.rebuilt and (GRAY .. "A raid from before raids were recorded, put back from the log: time and fights weren't saved.|r")
+                or string.format("Grouped %s  -  in combat %s", FormatDuration(session.groupedSeconds), FormatDuration(session.combatSeconds)),
         }
         local dmg = StatLine("Damage", "DPS", session.dps, session.groupMaxDps, session.groupTotalDps)
         local heal = StatLine("Healing", "HPS", session.hps, session.groupMaxHps, session.groupTotalHps)

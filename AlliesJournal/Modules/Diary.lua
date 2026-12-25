@@ -110,6 +110,10 @@ function Diary:RefreshRunsIfShown()
     if self.runsFrame and self.runsFrame.frame:IsShown() then self:ShowRuns(true) end
 end
 
+-- How many runs the window shows at first, and how many more each click on
+-- its last button adds.
+local RUNS_PER_PAGE = 30
+
 function Diary:ShowRuns(keepPlace)
     local frame = OpenWindow(self, "runsFrame", "Allies Journal - Runs", 540, 620, keepPlace)
 
@@ -126,27 +130,57 @@ function Diary:ShowRuns(keepPlace)
         return
     end
 
-    AddLabel(scroll, GRAY .. #runs .. " run(s), newest first. Click a name to write a note on that person "
-        .. "for the run (a check means you already have). The note on the run itself is saved as you type.|r")
-    AddHeading(scroll)
+    -- Kept until a /reload, so saving a note doesn't fold the list again.
+    local shown = self.runsShown or RUNS_PER_PAGE
 
-    for _, run in ipairs(runs) do
-        AddLabel(scroll, string.format("|cffffd100%s|r  %s%s  -  %s grouped|r%s",
-            run.zone, GRAY, date("%Y-%m-%d %H:%M", run.date), FormatDuration(run.groupedSeconds),
-            next(run.sessionsByMember) and "" or "\nWith: nobody recorded"))
-        AddMemberButtons(scroll, run)
-
-        local note = AceGUI:Create("EditBox")
-        note:SetFullWidth(true)
-        note:SetLabel("Your note on this run")
-        note:SetText(run.note or "")
-        note:SetCallback("OnTextChanged", function(_, _, text)
-            addon:SetRunNote(run.id, text, run.legacyId)
-        end)
-        scroll:AddChild(note)
-
+    -- AceGUI lays the whole list out again on every AddChild, so a long
+    -- history made this window slow to open. Paused while the runs go in,
+    -- then laid out once; pcall so an error can't leave it paused for good.
+    scroll:PauseLayout()
+    local built, buildErr = pcall(function()
+        AddLabel(scroll, GRAY .. #runs .. " run(s), newest first. Click a name to write a note on that person "
+            .. "for the run (a check means you already have). The note on the run itself is saved as you type.|r")
         AddHeading(scroll)
-    end
+
+        for index = 1, math.min(shown, #runs) do
+            local run = runs[index]
+            -- A run put back from the log (see addon:RebuildRaidRuns) has no time.
+            local together = (run.rebuilt and run.groupedSeconds == 0) and "time not recorded"
+                or (FormatDuration(run.groupedSeconds) .. " grouped")
+            AddLabel(scroll, string.format("|cffffd100%s|r  %s%s  -  %s|r%s%s",
+                run.zone, GRAY, date("%Y-%m-%d %H:%M", run.date), together,
+                next(run.sessionsByMember) and "" or "\nWith: nobody recorded",
+                run.rebuilt and (GRAY .. "\nA raid from before raids were recorded, put back from the log: only the "
+                    .. "people who left around then are listed, and time together wasn't saved.|r") or ""))
+            AddMemberButtons(scroll, run)
+
+            local note = AceGUI:Create("EditBox")
+            note:SetFullWidth(true)
+            note:SetLabel("Your note on this run")
+            note:SetText(run.note or "")
+            note:SetCallback("OnTextChanged", function(_, _, text)
+                addon:SetRunNote(run.id, text, run.legacyId)
+            end)
+            scroll:AddChild(note)
+
+            AddHeading(scroll)
+        end
+
+        if #runs > shown then
+            local more = AceGUI:Create("Button")
+            more:SetText(string.format("Show %d more (%d older)", math.min(RUNS_PER_PAGE, #runs - shown), #runs - shown))
+            more:SetFullWidth(true)
+            more:SetCallback("OnClick", function()
+                self.runsShown = shown + RUNS_PER_PAGE
+                -- Rebuilt a moment later: this button is released by it.
+                C_Timer.After(0, function() self:RefreshRunsIfShown() end)
+            end)
+            scroll:AddChild(more)
+        end
+    end)
+    scroll:ResumeLayout()
+    scroll:DoLayout()
+    if not built then error(buildErr, 0) end
 end
 
 ----------------------------------------------------------------------

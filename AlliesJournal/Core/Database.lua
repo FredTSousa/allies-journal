@@ -970,6 +970,8 @@ function addon:GetRuns()
         run.wipes = math.max(run.wipes, s.wipes or 0)
         run.mobs = math.max(run.mobs, s.mobs or 0)
         run.dungeon = run.dungeon or s.dungeon
+        -- Put back from the log (see RebuildRaidRuns): no time or numbers.
+        run.rebuilt = run.rebuilt or s.rebuilt
     end
 
     local notes = g.runNotes or {}
@@ -1266,6 +1268,119 @@ function addon:ArchiveSession(record, session)
         archive.first = archive.first and math.min(archive.first, session.date) or session.date
         archive.last = archive.last and math.max(archive.last, session.date) or session.date
     end
+end
+
+-- Until December 2026 a raid recorded no sessions, so a raid run (Upper
+-- Blackrock Spire, which is run with a raid group) never showed on the Runs
+-- list. All that's left of those runs is the "/aj why" log (AlliesJournalDB.
+-- promptLog, kept for 7 days): when each person left, skipped with "it was a
+-- raid". This puts them back once, as sessions marked rebuilt: who was there
+-- and when they left. Time together, fights and numbers were never saved, so
+-- they stay empty rather than guessed. People who left within 30 minutes of
+-- the one before count as the same run. The place comes from Blizzard's
+-- Recent Allies (the place of their last interaction before they left), when
+-- it still has them. Returns how many runs and people were put back, or nil
+-- when it's waiting for Recent Allies to load.
+local OLD_RAID_SKIP = "it was a raid - raids never open the note window"
+local REBUILD_GAP = 30 * 60
+
+-- Where Recent Allies last saw this person between from and to, or nil.
+local function RecentAllyPlace(guid, from, to)
+    if not guid or not (C_RecentAllies and C_RecentAllies.GetRecentAllyByGUID) then return nil end
+    local ok, ally = pcall(C_RecentAllies.GetRecentAllyByGUID, guid)
+    local list = ok and ally and ally.interactionData and ally.interactionData.interactions
+    local place, latest
+    for _, interaction in ipairs(list or {}) do
+        local t = interaction.timestamp
+        local name = interaction.contextData and interaction.contextData.locationName
+        local readable = type(t) == "number" and type(name) == "string" and name ~= ""
+            and not (issecretvalue and (issecretvalue(t) or issecretvalue(name)))
+        if readable and t >= from and t <= to and (not latest or t > latest) then
+            place, latest = name, t
+        end
+    end
+    return place
+end
+
+function addon:RebuildRaidRuns()
+    local db = AlliesJournalDB
+    if not db or db.raidRunsRebuilt then return 0, 0 end
+    if C_RecentAllies and C_RecentAllies.IsRecentAllyDataReady then
+        local ok, ready = pcall(C_RecentAllies.IsRecentAllyDataReady)
+        if ok and not ready then return nil end
+    end
+    db.raidRunsRebuilt = true
+
+    -- Every departure, with the person's log entry before it (where to
+    -- start looking in Recent Allies). Leaving the dungeon and then the
+    -- group a moment later is one departure.
+    local departures = {}
+    for nameRealm, entries in pairs(db.promptLog or {}) do
+        if type(entries) == "table" then
+            local previous, lastKept = nil, nil
+            for _, entry in ipairs(entries) do
+                local at = type(entry) == "table" and entry.at
+                if type(at) == "number" then
+                    if entry.detail == OLD_RAID_SKIP and not (lastKept and at - lastKept <= REBUILD_GAP) then
+                        lastKept = at
+                        table.insert(departures, { nameRealm = nameRealm, at = at, from = previous or (at - 6 * 3600) })
+                    end
+                    previous = at
+                end
+            end
+        end
+    end
+    if #departures == 0 then return 0, 0 end
+    table.sort(departures, function(a, b) return a.at < b.at end)
+
+    local runs, run = {}, nil
+    for _, d in ipairs(departures) do
+        if not run or d.at - run.last > REBUILD_GAP then
+            run = { first = d.at, last = d.at, people = {}, seen = {}, votes = {} }
+            table.insert(runs, run)
+        end
+        run.last = d.at
+        if not run.seen[d.nameRealm] then
+            run.seen[d.nameRealm] = true
+            table.insert(run.people, d)
+            d.guid = self:FindRecentAllyGUID(d.nameRealm)
+            local place = RecentAllyPlace(d.guid, d.from, d.at + 600)
+            if place then run.votes[place] = (run.votes[place] or 0) + 1 end
+        end
+    end
+
+    local g = self.db.global
+    local people = 0
+    for _, r in ipairs(runs) do
+        local place, most = nil, 0
+        for name, count in pairs(r.votes) do
+            if count > most then place, most = name, count end
+        end
+        place = place or "Raid"
+        local dungeon = self:IsDungeonPlace(place) or nil
+        for _, d in ipairs(r.people) do
+            local record = self:GetOrCreatePlayer(d.nameRealm)
+            local id = GenerateSessionID(g.sessions)
+            g.sessions[id] = {
+                id = id, date = d.at, zone = place, groupedSeconds = 0, combatSeconds = 0,
+                dungeon = dungeon, run = "r" .. r.first, groupSize = #r.people, rebuilt = true,
+            }
+            table.insert(record.sessions, id)
+            people = people + 1
+            record.lastSeen = record.lastSeen or {}
+            if not (record.lastSeen.date and record.lastSeen.date >= d.at) then
+                record.lastSeen.zone, record.lastSeen.date = place, d.at
+            end
+            if not record.met then record.met = { date = d.at, zone = place } end
+            if not record.class and d.guid then
+                local ok, _, classFile = pcall(GetPlayerInfoByGUID, d.guid)
+                if ok and type(classFile) == "string" and not (issecretvalue and issecretvalue(classFile)) then
+                    record.class = classFile
+                end
+            end
+        end
+    end
+    return #runs, people
 end
 
 -- Totals for the "Together so far" lines: every recorded session plus the

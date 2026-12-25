@@ -25,6 +25,7 @@ function Export:ShowExport()
 
     self.exportBox:SetText(text)
     self.exportFrame:Show()
+    self.exportFrame.frame:Raise()
 
     -- Select-all + focus so a single Ctrl+C right after opening grabs
     -- everything - editBox is the MultiLineEditBox widget's underlying
@@ -78,6 +79,7 @@ function Export:ShowImport()
 
     self.importBox:SetText("")
     self.importFrame:Show()
+    self.importFrame.frame:Raise()
 end
 
 -- Paste-and-load counterpart to ReviewCapture:SaveFightsForReplay - lets
@@ -114,6 +116,7 @@ function Export:ShowCaptureReplay()
 
     self.replayBox:SetText("")
     self.replayFrame:Show()
+    self.replayFrame.frame:Raise()
 end
 
 -- Generic copyable-text viewer, reused by /pr dump for ad-hoc API
@@ -141,6 +144,7 @@ function Export:ShowText(title, text)
     self.textFrame:SetTitle(title or "Allies Journal")
     self.textBox:SetText(text)
     self.textFrame:Show()
+    self.textFrame.frame:Raise()
 
     pcall(function()
         self.textBox.editBox:HighlightText()

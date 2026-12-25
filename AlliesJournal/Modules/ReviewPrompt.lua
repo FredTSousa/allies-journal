@@ -70,6 +70,13 @@ function ReviewPrompt:HideWindow()
     self.hidingWindow = false
 end
 
+-- In front of the addon's other windows (the Runs window or journal that was
+-- just clicked). For notes you asked for; a rebuild of a window that is
+-- already open leaves it where it is.
+function ReviewPrompt:BringForward()
+    if self.frame then self.frame.frame:Raise() end
+end
+
 -- Closes the edit of a saved note (saved or cancelled). Notes that were
 -- waiting, or arrived during the edit, come back on screen unless they were
 -- put off with Later.
@@ -227,6 +234,7 @@ function ReviewPrompt:EditReview(nameRealm, reviewId)
         mode = review.mode or "detailed",
     }
     self:BuildFrame()
+    self:BringForward()
 
     pcall(function()
         self.frame.frame:SetAlpha(0)
@@ -1320,6 +1328,7 @@ function ReviewPrompt:StartGroup(list)
     -- (EndEdit).
     if self.editingReviewID then return end
     self:ShowMember(1)
+    self:BringForward()
     pcall(function()
         self.frame.frame:SetAlpha(0)
         UIFrameFadeIn(self.frame.frame, 0.25, 0, 1)
@@ -1481,6 +1490,7 @@ function ReviewPrompt:GroupReopen()
         return
     end
     self:ShowMember(self:NextPending(1) or 1)
+    self:BringForward()
     pcall(function()
         self.frame.frame:SetAlpha(0)
         UIFrameFadeIn(self.frame.frame, 0.25, 0, 1)
@@ -1510,6 +1520,7 @@ function ReviewPrompt:AddToGroup(list, asked)
         if asked then
             self.groupHidden = false
             self.groupIndex = first
+            self:BringForward()  -- the edit that has to be closed first
             addon:Print(string.format("Your note on %s opens when you close the note you're editing.",
                 addon:DisplayName(list[1].nameRealm)))
         elseif self.groupHidden then
@@ -1523,6 +1534,7 @@ function ReviewPrompt:AddToGroup(list, asked)
         local wasHidden = self.groupHidden
         self.groupHidden = false
         self:ShowMember(first)
+        self:BringForward()
         if wasHidden then
             pcall(function()
                 self.frame.frame:SetAlpha(0)

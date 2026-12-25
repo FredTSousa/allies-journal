@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.7.0
 
 - After a raid you're now asked whether you want to write notes, instead of nothing happening. Before, raids never opened the note window and didn't say anything, so finishing Upper Blackrock Spire (a dungeon, but with a raid group) left you with no way in except right-clicking names. Now, when the raid is over, a popup and a line in chat ask if you want to write notes on the people you played with. **Choose who** opens a list of them, with their role and how long you were together; tick the ones you want and only they go to the note window. The chat line's **Choose who** link opens the list again later. The usual checks still apply: only people you were with long enough, not people you were asked about recently, and not friends if **Don't ask about my friends** is on. People who leave during the raid are kept for the same question.
-- The raid is over when the group ends, or when you leave the dungeon and the wait in `/aj options` runs out without you going back in (or you click **Ask now**). Raids still don't record sessions.
+- The raid is over when the group ends, or when you leave the dungeon and the wait in `/aj options` runs out without you going back in (or you click **Ask now**).
+- Raids now record sessions like any other run, so they show on the Runs list (`/aj runs`) and in each person's history. Before, a raid left no trace there at all.
+- Raid runs from the last 7 days that weren't recorded are put back on the Runs list once, the first time you log in or `/reload` with this version. Only who was there and when they left is known (from the log behind `/aj why`), so they show "time not recorded" and no fights or numbers. People who left within 30 minutes of each other count as one run, and the place comes from Recent Allies when it still has it.
+- The **Runs** window opens faster with a long history, and so does saving a new note while it's open. It shows your newest 30 runs, with a button at the bottom for older ones.
+- The note window now opens in front of the Runs window and the journal instead of behind them. The addon's other windows, such as export and import, also come to the front when you open them.
 
 ## 1.6.1
 

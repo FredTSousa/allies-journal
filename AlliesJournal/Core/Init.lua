@@ -632,6 +632,15 @@ end
 -- couldn't stick. Runs on RECENT_ALLIES_DATA_READY, or after 25s if that
 -- already fired before we registered.
 function AlliesJournal:OnRecentAlliesReady()
+    -- Raid runs from before raids recorded sessions, back on the Runs list
+    -- (once; it waits until Recent Allies has loaded, for the place names).
+    local ok, runs, people = pcall(self.RebuildRaidRuns, self)
+    if not ok then
+        self:Print("Couldn't put earlier raid runs back on the Runs list: " .. tostring(runs))
+    elseif runs and runs > 0 then
+        self:Print(string.format("Put %d raid run%s back on the Runs list (%d people) - raids weren't recorded before. Only who was there and when they left is known. /aj runs",
+            runs, runs == 1 and "" or "s", people))
+    end
     if self.autoResyncDone then return end
     self.autoResyncDone = true
     C_Timer.After(3, function() self:ResyncAllRecentAllies(true, true) end)

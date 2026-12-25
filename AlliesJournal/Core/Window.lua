@@ -80,7 +80,14 @@ do
         SetStatusText = function() end,
 
         Hide = function(self) self.frame:Hide() end,
-        Show = function(self) self.frame:Show() end,
+        -- A window that was closed opens in front of the addon's others. One
+        -- that is already open keeps its place, so a refresh doesn't cover
+        -- what you're using; callers raise it when you asked for it.
+        Show = function(self)
+            local wasShown = self.frame:IsShown()
+            self.frame:Show()
+            if not wasShown then self.frame:Raise() end
+        end,
 
         OnAcquire = function(self)
             self.frame:SetParent(UIParent)
@@ -142,6 +149,7 @@ do
 
     local function Constructor()
         local frame = CreateFrame("Frame", nil, UIParent, "PortraitFrameTemplate")
+        frame:Hide()  -- new frames start shown; OnAcquire's Show raises it
         local self = { type = Type, localstatus = {} }
         for name, func in pairs(methods) do self[name] = func end
 

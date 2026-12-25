@@ -15,7 +15,7 @@ I used to add players I liked as friends, and ended up with a huge list of names
 - **Frames and tooltips.** A badge on target, party and raid frames and on nameplates, a line in the tooltip, and a mark next to their name in chat.
 - **Your journal (`/aj`).** Everyone you've written about or grouped with, with class, role, online status and your notes. Search it and filter by role, how it went, or whether they're in Recent Allies.
 - **Reminders.** A line in chat when someone you have a note on joins your group, and when someone you noted as Great comes online. Both can be turned off.
-- **Short groupings.** The note window only opens after you've been grouped for a while (10 minutes by default, set in the options). After a shorter grouping you get a line in chat with how long you were together and a reminder that you can right-click their name to add a note. Raids don't open the note window for everyone: when a raid is over you're asked once whether you want to write notes, and pick who.
+- **Short groupings.** The note window only opens after you've been grouped for a while (10 minutes by default, set in the options). After a shorter grouping you get a line in chat with how long you were together and a reminder that you can right-click their name to add a note. Raids don't open the note window for everyone: when a raid is over you're asked once whether you want to write notes, and pick who. Raids still show on the Runs list (`/aj runs`) like any other run.
 
 ## Commands
 
